@@ -32,5 +32,7 @@ render_candidates() { # title [top_n]   (stdin: candidate lines)
       rest_kb=$((rest_kb + kb)); rest_n=$((rest_n + 1))
     fi
   done <<< "$sorted"
-  [[ "$rest_n" -gt 0 ]] && printf '  ... und %d weitere (%s)\n' "$rest_n" "$(format_kb "$rest_kb")"
+  if [[ "$rest_n" -gt 0 ]]; then
+    printf '  ... und %d weitere (%s)\n' "$rest_n" "$(format_kb "$rest_kb")"
+  fi
 }

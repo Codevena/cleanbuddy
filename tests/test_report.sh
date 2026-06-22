@@ -19,4 +19,11 @@ assert_eq "$(printf '%s' "$lines" | sum_kb)" "3584" "sum"
 out="$(printf '%s' "$lines" | render_candidates "Test" 2)"
 assert_contains "$out" "Project A" "shows biggest"
 assert_contains "$out" "weitere" "summarizes the rest"
+
+# Regression: render_candidates must return 0 even with NO remainder (single
+# candidate, top_n high enough that nothing is summarized). The trailing
+# `[[ rest_n -gt 0 ]] && ...` short-circuited to exit 1, which aborted --scan
+# under `set -e`/pipefail. Run it (discard stdout) and assert success.
+_render_one() { printf '%s' $'42\t/x\tOnly One\tauto' | render_candidates "Single" 10 >/dev/null; }
+assert_success _render_one "render_candidates returns 0 with no remainder"
 cb_test_summary

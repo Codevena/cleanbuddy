@@ -7,6 +7,7 @@ cb_build_registry() {
   [[ "${ENABLE_PNPM:-true}"      == true ]] && CB_CLEANERS+=(pnpm)
   [[ "${ENABLE_CACHES:-true}"    == true ]] && CB_CLEANERS+=(caches)
   [[ "${ENABLE_DOCKER:-true}"    == true ]] && CB_CLEANERS+=(docker)
+  return 0   # last `&&` must not leak a non-zero status to a `set -e` caller
 }
 
 cb_scan_all() { # -> name \t kb \t path \t label \t flags
@@ -16,6 +17,7 @@ cb_scan_all() { # -> name \t kb \t path \t label \t flags
       [[ -n "$line" ]] && printf '%s\t%s\n' "$name" "$line"
     done < <("${name}_scan")
   done
+  return 0   # the loop body's trailing `&&` must not leak non-zero to pipefail callers
 }
 
 cb_auto_candidates() { # -> name \t path   (AUTO=yes cleaners, auto-flagged lines)
