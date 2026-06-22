@@ -63,9 +63,9 @@ cmd_spring_clean() { # all AUTO-eligible: live counter scan -> preview -> confir
   local before after freed=0 preview est name kb path label flags itemfreed=0
   before="$(free_space_kb "$BASE_DIR")"
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
-  # Use progress variant so the user sees a live counter on stderr while stdout carries candidates.
-  preview="$("$ROOT/cleanbuddy.sh" --_scan-auto-progress 2>/dev/null)"
-  printf '\n' >&2   # finish the \r counter line
+  # Wrap the (potentially slow, cold-cache) scan in a gum spinner so the user
+  # always sees activity instead of a frozen screen.
+  preview="$(ui_spin "🔍 Scanne $BASE_DIR … (kann ein paar Sekunden dauern)" "$ROOT/cleanbuddy.sh" --_scan-auto)"
   if [[ -z "$preview" ]]; then echo "Nichts Sicheres zu putzen 🎉"; return 0; fi
   printf '%s\n' "$preview" | awk -F'\t' '{print $2"\t"$3"\t"$4"\t"$5}' | render_candidates "Vorschau — wird geputzt" 15
   est="$(printf '%s\n' "$preview" | awk -F'\t' '{s+=$2} END{print s+0}')"
@@ -263,25 +263,11 @@ main_menu() {
   esac
 }
 
-_scan_auto_with_progress() {
-  # Collect all auto-eligible lines first (fast inner scan); count total projects.
-  local all_lines total_lines i=0 name kb path label flags
-  all_lines="$(cb_auto_scan | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/')"
-  [[ -n "$all_lines" ]] || return 0
-  total_lines="$(printf '%s\n' "$all_lines" | wc -l | tr -d ' ')"
-  while IFS=$'\t' read -r name kb path label flags; do
-    i=$(( i + 1 ))
-    # Live counter to stderr — \r overwrites the same terminal line
-    printf '\r🔍 Scanne … [%d/%d] %-40s' "$i" "$total_lines" "${label:0:40}" >&2
-    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$kb" "$path" "$label" "$flags"
-  done <<< "$all_lines"
-}
 
 case "${1:-}" in
   --scan)              cmd_scan ;;                         # read-only, no lock
   --auto)              _run_locked cmd_auto; echo "auto done" ;;
   --_scan-auto)        cb_auto_scan | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/' ;;
-  --_scan-auto-progress) _scan_auto_with_progress ;;
   --_history)          cmd_history ;;                       # read-only; hidden, for tests/automation
   uninstall|--uninstall) bash "$ROOT/install.sh" --uninstall ;;
   -h|--help)           echo "Usage: cleanbuddy [--scan|--auto|uninstall|--help]"
