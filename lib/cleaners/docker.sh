@@ -6,27 +6,37 @@ export DOCKER_AUTO="no"
 
 run_with_timeout() { # secs cmd...   (no gtimeout on this machine)
   # Returns the command's real exit code; returns 124 ONLY on timeout.
+  # A flag file (touched by the killer BEFORE it sends SIGTERM) makes the
+  # timeout/no-timeout decision race-free: it fixes the primary race where the
+  # killer subshell exits before our `wait $pid` returns 143. The only residual
+  # ambiguity is a sub-millisecond inverse race when a command finishes at the
+  # exact timeout instant — inherent timeout-boundary ambiguity, immaterial for
+  # the sole caller `docker_daemon_ready` (which only needs zero/non-zero).
   local secs="$1"; shift
-  local _rwt_flag; _rwt_flag="$(mktemp)"
-  rm -f "$_rwt_flag"   # flag exists only when killer fires
+  local _rwt_flag; _rwt_flag="$(mktemp 2>/dev/null || true)"
+  [[ -n "$_rwt_flag" ]] && rm -f "$_rwt_flag"   # flag exists only when killer fires
   "$@" & local pid=$!
-  ( sleep "$secs"; touch "$_rwt_flag"; kill -TERM "$pid" 2>/dev/null ) & local killer=$!
+  ( sleep "$secs"; [[ -n "$_rwt_flag" ]] && touch "$_rwt_flag"; kill -TERM "$pid" 2>/dev/null ) & local killer=$!
   local rc=0
   wait "$pid" 2>/dev/null || rc=$?
-  # NOTE: every kill/wait on the killer is `|| true`-guarded — a terminated
-  # `wait` returns 143 which would abort callers running under `set -e`.
-  if [[ ! -f "$_rwt_flag" ]]; then
-    # flag absent => killer hasn't fired => command finished first => NOT a timeout.
-    pkill -P "$killer" 2>/dev/null || true     # kill the child `sleep` FIRST (else it orphans to PID 1)
-    kill -TERM "$killer" 2>/dev/null || true   # then the subshell itself
-    wait "$killer" 2>/dev/null || true
-    return "$rc"
-  else
-    # flag present => killer fired => its sleep elapsed and it killed us => timeout.
+  # Decide timeout BEFORE cleanup. With a flag: present => killer fired => timeout.
+  # Without a flag (mktemp failed): fall back to rc==143 — our killer is the only
+  # thing that SIGTERMs the child, so 143 means the timeout elapsed.
+  local timed_out=0
+  if [[ -n "$_rwt_flag" ]]; then
+    [[ -f "$_rwt_flag" ]] && timed_out=1
     rm -f "$_rwt_flag"
-    wait "$killer" 2>/dev/null || true
-    return 124
+  else
+    [[ "$rc" -eq 143 ]] && timed_out=1
   fi
+  # Cleanup runs once on both paths. Every kill/wait on the killer is
+  # `|| true`-guarded — a terminated `wait` returns 143 which would otherwise
+  # abort callers running under `set -e`.
+  pkill -P "$killer" 2>/dev/null || true     # kill the child `sleep` FIRST (else it orphans to PID 1)
+  kill -TERM "$killer" 2>/dev/null || true   # then the subshell itself
+  wait "$killer" 2>/dev/null || true
+  [[ "$timed_out" -eq 1 ]] && return 124
+  return "$rc"
 }
 
 docker_daemon_ready() {
