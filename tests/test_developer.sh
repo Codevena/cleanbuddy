@@ -73,6 +73,7 @@ assert_fail grep -q "auto" <<< "$freshgit_nm_line"   # never auto for a fresh-in
 scan_auto="$(developer_scan auto)"
 assert_fail grep -q "$BASE_DIR/active/node_modules" <<< "$scan_auto"   # active nm skipped in auto mode
 assert_fail grep -q "$BASE_DIR/freshgit/node_modules" <<< "$scan_auto" # fresh-init nm skipped in auto mode
+assert_fail grep -q "$BASE_DIR/touched/node_modules" <<< "$scan_auto"   # uncommitted-work project (old commit + fresh file) skipped in auto mode
 assert_contains "$scan_auto" "$BASE_DIR/old/node_modules" "inactive nm still listed in auto mode"
 assert_contains "$scan_auto" "$BASE_DIR/active/.next" ".next still listed in auto mode"
 # full mode (no arg) still emits the active nm as manual (aktiv):

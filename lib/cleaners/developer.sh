@@ -36,6 +36,7 @@ _dev_project_of() { # path(.next or node_modules) -> nearest project dir under B
 
 developer_scan() { # optional $1 = "auto" -> skip work on active node_modules
   local mode="${1:-}" proj kb d
+  # .next is always safe (pure build cache) — no activity check needed
   # .next dirs (skip those nested in node_modules). Parallelized du via parallel_du_kb.
   # skip any path with a literal newline or TAB (cannot fit the TAB-line format).
   while IFS=$'\t' read -r kb d; do

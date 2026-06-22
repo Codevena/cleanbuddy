@@ -60,7 +60,7 @@ cmd_scan() {
 }
 
 cmd_spring_clean() { # all AUTO-eligible: spinner scan -> preview -> confirm -> live per-item progress -> summary card
-  local before after freed=0 preview est name kb path label flags itemfreed
+  local before after freed=0 preview est name kb path label flags itemfreed=0
   before="$(free_space_kb "$BASE_DIR")"
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
   # slow scan wrapped in a spinner; re-invoke self so gum spin can wrap a subprocess. Keep the cleaner name field.
