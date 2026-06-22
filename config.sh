@@ -57,16 +57,18 @@ cb_load_config() {
 
 cb_save_config() {
   # Write all known keys to $CB_CONFIG_FILE and set mode 600.
+  # Every value is double-quoted so a BASE_DIR containing spaces (e.g.
+  # "/Users/John Smith/Developer") survives the re-source in cb_load_config.
   mkdir -p "$CB_CONFIG_DIR"
   cat > "$CB_CONFIG_FILE" <<EOF
-THRESHOLD_GB=${THRESHOLD_GB}
-INACTIVE_DAYS=${INACTIVE_DAYS}
-BASE_DIR=${BASE_DIR}
-WATCH_HOUR=${WATCH_HOUR}
-ENABLE_DEVELOPER=${ENABLE_DEVELOPER}
-ENABLE_PNPM=${ENABLE_PNPM}
-ENABLE_CACHES=${ENABLE_CACHES}
-ENABLE_DOCKER=${ENABLE_DOCKER}
+THRESHOLD_GB="${THRESHOLD_GB}"
+INACTIVE_DAYS="${INACTIVE_DAYS}"
+BASE_DIR="${BASE_DIR}"
+WATCH_HOUR="${WATCH_HOUR}"
+ENABLE_DEVELOPER="${ENABLE_DEVELOPER}"
+ENABLE_PNPM="${ENABLE_PNPM}"
+ENABLE_CACHES="${ENABLE_CACHES}"
+ENABLE_DOCKER="${ENABLE_DOCKER}"
 EOF
   chmod 600 "$CB_CONFIG_FILE"
 }

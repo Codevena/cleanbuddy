@@ -131,12 +131,14 @@ _history_relative_time() { # ISO-timestamp -> relative string
   fi
 }
 
-cmd_history() {
-  [[ -f "$CB_HISTORY_FILE" ]] || { echo "Noch kein Verlauf."; return 0; }
-  local lines
-  lines="$(tail -15 "$CB_HISTORY_FILE" | awk 'NF>0' | tac)"
-  local out=''
+# Pure renderer: reads a history file path, prints the formatted block to stdout.
+# Extracted from cmd_history so it is unit-testable (no gum, no global state).
+# Uses `tail -r` (macOS-native; `tac` does NOT exist on macOS) to reverse newest-first.
+cb_history_render() { # history_file
+  local file="$1" lines ts mode freed_kb before_kb after_kb
+  lines="$(tail -15 "$file" | awk 'NF>0' | tail -r)"
   while IFS=$'\t' read -r ts mode freed_kb before_kb after_kb; do
+    [[ -n "$ts" ]] || continue
     local icon rel freed_h before_h after_h
     case "$mode" in
       auto)   icon='🤖' ;;
@@ -148,12 +150,18 @@ cmd_history() {
     freed_h="$(format_kb "${freed_kb:-0}")"
     before_h="$(format_kb "${before_kb:-0}")"
     after_h="$(format_kb "${after_kb:-0}")"
-    out+="$(printf '%s %-16s  %-8s  (%s → %s)\n' "$icon" "$rel" "$freed_h" "$before_h" "$after_h")"$'\n'
+    printf '%s %-16s  %-8s  (%s → %s)\n' "$icon" "$rel" "$freed_h" "$before_h" "$after_h"
   done <<< "$lines"
+}
+
+cmd_history() {
+  [[ -f "$CB_HISTORY_FILE" ]] || { echo "Noch kein Verlauf."; return 0; }
+  local out
+  out="$(cb_history_render "$CB_HISTORY_FILE")"
   if ui_have_gum; then
     gum style --border rounded --padding "0 1" --foreground 250 "$out"
   else
-    printf '%s' "$out"
+    printf '%s\n' "$out"
   fi
 }
 
@@ -173,17 +181,23 @@ _settings_toggle() { # varname
   else                              printf -v "$v" '%s' "true"; fi
 }
 
-_settings_edit_numeric() { # varname label
-  local v="$1" lbl="$2" cur new
+_settings_edit_numeric() { # varname label [max]
+  local v="$1" lbl="$2" max="${3:-}" cur new
   cur="${!v}"
-  new="$(gum input --prompt "$lbl: " --value "$cur")"
-  if [[ "$new" =~ ^[0-9]+$ ]]; then
-    printf -v "$v" '%s' "$new"
-    return 0
-  else
+  # `|| true`: gum input returns 130 on Esc; without this the assignment trips set -e.
+  new="$(gum input --prompt "$lbl: " --value "$cur")" || true
+  # Empty (Esc/cancel) => silently do nothing, keep the current value.
+  [[ -n "$new" ]] || return 1
+  if [[ ! "$new" =~ ^[0-9]+$ ]]; then
     printf 'Ungültig: "%s" ist keine nicht-negative Ganzzahl.\n' "$new" >&2
     return 1
   fi
+  if [[ -n "$max" && "$new" -gt "$max" ]]; then
+    printf 'Ungültig: "%s" muss zwischen 0 und %s liegen.\n' "$new" "$max" >&2
+    return 1
+  fi
+  printf -v "$v" '%s' "$new"
+  return 0
 }
 
 cmd_settings() {
@@ -195,6 +209,7 @@ cmd_settings() {
   while true; do
     _settings_dump
     local choice
+    # `|| true`: gum choose returns 130 on Esc; without this it would trip set -e.
     choice="$(gum choose \
       "THRESHOLD_GB (${THRESHOLD_GB})" \
       "INACTIVE_DAYS (${INACTIVE_DAYS})" \
@@ -203,12 +218,14 @@ cmd_settings() {
       "ENABLE_PNPM (${ENABLE_PNPM})" \
       "ENABLE_CACHES (${ENABLE_CACHES})" \
       "ENABLE_DOCKER (${ENABLE_DOCKER})" \
-      "Zurück")"
+      "Zurück")" || true
+    # Empty (Esc) => exit the settings loop cleanly.
+    [[ -n "$choice" ]] || break
     case "$choice" in
       THRESHOLD_GB*)    _settings_edit_numeric THRESHOLD_GB   "THRESHOLD_GB"   && cb_save_config && cb_load_config ;;
       INACTIVE_DAYS*)   _settings_edit_numeric INACTIVE_DAYS  "INACTIVE_DAYS"  && cb_save_config && cb_load_config ;;
       WATCH_HOUR*)
-        if _settings_edit_numeric WATCH_HOUR "WATCH_HOUR (0-23)"; then
+        if _settings_edit_numeric WATCH_HOUR "WATCH_HOUR (0-23)" 23; then
           cb_save_config && cb_load_config
           printf '💡 Hinweis: ./install.sh erneut ausführen, um die neue Uhrzeit für den Wächter zu übernehmen.\n'
         fi
@@ -227,9 +244,10 @@ main_menu() {
   [[ -n "$(cb_history_last)" ]] && printf 'Letzter Putz: %s\n' "$(cb_history_last_human)"
   local choice
   if ui_have_gum; then
+    # `|| true`: gum choose returns 130 on Esc; treat as "Beenden" via the empty default.
     choice="$(gum choose \
       "Frühjahrsputz (alles Sichere)" "Auswählen…" "Nur scannen" \
-      "Docker…" "Verlauf" "Einstellungen" "Beenden")"
+      "Docker…" "Verlauf" "Einstellungen" "Beenden")" || true
   else
     echo "1) Frühjahrsputz 2) Auswählen 3) Scannen 4) Docker 5) Verlauf 6) Einstellungen 7) Beenden"
     read -r choice
@@ -264,6 +282,7 @@ case "${1:-}" in
   --auto)              _run_locked cmd_auto; echo "auto done" ;;
   --_scan-auto)        cb_auto_scan | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/' ;;
   --_scan-auto-progress) _scan_auto_with_progress ;;
+  --_history)          cmd_history ;;                       # read-only; hidden, for tests/automation
   uninstall|--uninstall) bash "$ROOT/install.sh" --uninstall ;;
   -h|--help)           echo "Usage: cleanbuddy [--scan|--auto|uninstall|--help]"
                        echo "(keine Args = interaktives Menü)" ;;
