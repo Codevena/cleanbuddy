@@ -244,7 +244,7 @@ main_menu() {
   [[ -n "$(cb_history_last)" ]] && printf 'Last clean: %s\n' "$(cb_history_last_human)"
   local choice
   if ui_have_gum; then
-    # `|| true`: gum choose returns 130 on Esc; treat as "Beenden" via the empty default.
+    # `|| true`: gum choose returns 130 on Esc; treat as "Quit" via the empty default.
     choice="$(gum choose \
       "Spring Clean — everything safe" "Select…" "Scan only" \
       "Docker…" "History" "Settings" "Quit")" || true
