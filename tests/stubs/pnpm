@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Test stub for pnpm. "store path" prints $PNPM_STUB_STORE; "store prune" shrinks it.
+case "$1 $2" in
+  "store path")  echo "$PNPM_STUB_STORE" ;;
+  "store prune") rm -rf "$PNPM_STUB_STORE/orphan" 2>/dev/null; echo "pruned" ;;
+  *) echo "stub: unknown $*" >&2; exit 1 ;;
+esac
