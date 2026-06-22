@@ -38,16 +38,34 @@ mkdir -p "$BASE_DIR/touched/node_modules/z"
     && GIT_AUTHOR_DATE="2020-01-01T00:00:00" GIT_COMMITTER_DATE="2020-01-01T00:00:00" git commit -qm init )
 echo "work in progress" > "$BASE_DIR/touched/a.txt"   # mtime = now
 
+# fresh `git init` with NO commits: only working-tree files exist. No commit
+# signal at all -> must count as ACTIVE so its node_modules stays manual.
+mkdir -p "$BASE_DIR/freshgit/node_modules/w"
+echo data > "$BASE_DIR/freshgit/node_modules/w/f"
+( cd "$BASE_DIR/freshgit" && git init -q && git config user.email t@t && git config user.name t \
+    && echo hi > src.txt )   # NO commit
+
 assert_fail developer_project_inactive "$BASE_DIR/active" 30   # active -> not inactive
 assert_success developer_project_inactive "$BASE_DIR/old" 30   # all signals old -> inactive
 assert_fail developer_project_inactive "$BASE_DIR/touched" 30  # old commit but fresh file -> active
+assert_fail developer_project_inactive "$BASE_DIR/freshgit" 30 # no commits + fresh files -> active
 
 scan="$(developer_scan)"
 assert_contains "$scan" "$BASE_DIR/active/.next" ".next listed"
 assert_contains "$scan" "(aktiv)" "active node_modules tagged"
 # inactive node_modules carries the auto flag; active one is manual:
 assert_contains "$(printf '%s\n' "$scan" | grep "$BASE_DIR/old/node_modules")" "auto" "inactive nm is auto"
-assert_contains "$(printf '%s\n' "$scan" | grep "$BASE_DIR/active/node_modules")" "manual" "active nm is manual"
+
+# active node_modules line: must be exactly manual and must NOT carry `auto`
+# (deleting an active project's node_modules without consent is the key risk).
+active_nm_line="$(printf '%s\n' "$scan" | grep "$BASE_DIR/active/node_modules")"
+assert_contains "$active_nm_line" "manual" "active nm is manual"
+assert_fail grep -q "auto" <<< "$active_nm_line"   # never auto for an active project
+
+# fresh-git-init (no commits) node_modules line: same safety guarantee.
+freshgit_nm_line="$(printf '%s\n' "$scan" | grep "$BASE_DIR/freshgit/node_modules")"
+assert_contains "$freshgit_nm_line" "manual" "freshgit nm is manual"
+assert_fail grep -q "auto" <<< "$freshgit_nm_line"   # never auto for a fresh-init project
 
 # clean only the .next, verify it's gone and node_modules survives
 developer_clean "$BASE_DIR/active/.next" >/dev/null
