@@ -34,5 +34,13 @@ assert_contains "$auto" "alpha"$'\t'"/a" "auto keeps alpha auto line"
 assert_fail grep -q "/am" <<< "$auto"           # manual excluded
 assert_fail grep -q "beta" <<< "$auto"          # AUTO=no excluded
 assert_eq "$(cb_run alpha /a /x)" "10" "dispatch to alpha_clean"
+
+# cb_auto_scan: ALPHA_AUTO=yes -> included with cleaner name prefix; BETA_AUTO=no -> excluded
+# (cb_auto_scan emits all lines from AUTO=yes cleaners; the auto-flag filter is in --_scan-auto)
+auto_scan="$(cb_auto_scan)"
+assert_contains "$auto_scan" "alpha"$'\t'"10"$'\t'"/a" "cb_auto_scan includes alpha auto line"
+assert_contains "$auto_scan" "alpha"$'\t'"20"$'\t'"/am" "cb_auto_scan includes all alpha lines"
+assert_fail grep -q "beta" <<< "$auto_scan"     # BETA_AUTO=no excluded from cb_auto_scan
+
 rm -rf "$XDG_CONFIG_HOME"
 cb_test_summary

@@ -33,3 +33,7 @@ free_space_gb() { # [path] -> integer GB
   [[ "$kb" =~ ^[0-9]+$ ]] || kb=0   # guard empty -> no "operand expected" arithmetic error
   echo $(( kb / 1048576 ))
 }
+
+parallel_du_kb() { # reads NUL-delimited paths on stdin -> "kb<TAB>path" lines, in parallel, numeric-guarded
+  xargs -0 -P 8 -n 1 du -sk 2>/dev/null | awk -F'\t' 'NF>=2 && $1 ~ /^[0-9]+$/ {print}'
+}

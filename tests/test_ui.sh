@@ -12,4 +12,7 @@ assert_contains "$(ui_header 13 25)" "13" "header shows free gb"
 out="$(CB_NOTIFY_DRYRUN=1 ui_notify "Cleanbuddy" "9 GB frei")"
 assert_contains "$out" "display notification" "notify builds osascript"
 assert_contains "$out" "9 GB frei" "notify carries message"
+summary_out="$(ui_summary "512M" "10G" "11G")"
+assert_contains "$summary_out" "frei gemacht" "ui_summary contains frei gemacht"
+assert_contains "$summary_out" "512M" "ui_summary contains freed amount"
 cb_test_summary

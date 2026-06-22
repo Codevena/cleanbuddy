@@ -51,6 +51,7 @@ _run_locked() { # cmd...
 
 cmd_scan() {
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
+  echo "🔍 Scanne $BASE_DIR … (kann ein paar Sekunden dauern)"
   local name
   for name in "${CB_CLEANERS[@]}"; do
     "${name}_scan" | render_candidates "$(_title_of "$name")" 10
@@ -58,21 +59,29 @@ cmd_scan() {
   done
 }
 
-cmd_spring_clean() { # all AUTO-eligible: dry-run preview -> confirm -> clean -> before/after
-  local before after freed preview est
+cmd_spring_clean() { # all AUTO-eligible: spinner scan -> preview -> confirm -> live per-item progress -> summary card
+  local before after freed=0 preview est name kb path label flags itemfreed
   before="$(free_space_kb "$BASE_DIR")"
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
-  # Dry-run preview: exactly the auto-eligible candidates (flag 'auto') + estimate.
-  preview="$(cb_scan_all | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/ {print $2"\t"$3"\t"$4"\t"$5}')"
+  # slow scan wrapped in a spinner; re-invoke self so gum spin can wrap a subprocess. Keep the cleaner name field.
+  preview="$(ui_spin "🔍 Scanne $BASE_DIR …" "$ROOT/cleanbuddy.sh" --_scan-auto)"
   if [[ -z "$preview" ]]; then echo "Nichts Sicheres zu putzen 🎉"; return 0; fi
-  printf '%s\n' "$preview" | render_candidates "Vorschau — wird geputzt" 15
-  est="$(printf '%s\n' "$preview" | sum_kb)"
+  printf '%s\n' "$preview" | awk -F'\t' '{print $2"\t"$3"\t"$4"\t"$5}' | render_candidates "Vorschau — wird geputzt" 15
+  est="$(printf '%s\n' "$preview" | awk -F'\t' '{s+=$2} END{print s+0}')"
   printf '\nGeschätzter Gewinn: %s\n\n' "$(format_kb "$est")"
   ui_confirm "Frühjahrsputz starten?" || { echo "Abgebrochen."; return 0; }
-  freed="$(cb_run_auto)"      # prints per-category progress to stderr while running
+  echo
+  while IFS=$'\t' read -r name kb path label flags; do
+    [[ -n "$name" ]] || continue
+    printf '  🗑️  %-46s ' "${label:0:46}"
+    itemfreed="$(cb_run "$name" "$path")"
+    freed=$(( freed + itemfreed ))
+    printf '✓ %s\n' "$(format_kb "$itemfreed")"
+  done <<< "$preview"
   after="$(free_space_kb "$BASE_DIR")"
   cb_history_append "manual" "$freed" "$before" "$after"
-  printf '✅ %s frei gemacht. Frei: %s → %s\n' "$(format_kb "$freed")" "$(format_kb "$before")" "$(format_kb "$after")"
+  echo
+  ui_summary "$(format_kb "$freed")" "$(format_kb "$before")" "$(format_kb "$after")"
 }
 
 cmd_select() { # interactive multi-select over all non-docker candidates
@@ -150,6 +159,7 @@ main_menu() {
 case "${1:-}" in
   --scan)              cmd_scan ;;                         # read-only, no lock
   --auto)              _run_locked cmd_auto; echo "auto done" ;;
+  --_scan-auto)        cb_auto_scan | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/' ;;
   uninstall|--uninstall) bash "$ROOT/install.sh" --uninstall ;;
   -h|--help)           echo "Usage: cleanbuddy [--scan|--auto|uninstall|--help]"
                        echo "(keine Args = interaktives Menü)" ;;

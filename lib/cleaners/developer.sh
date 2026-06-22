@@ -33,19 +33,20 @@ _dev_project_of() { # path(.next or node_modules) -> nearest project dir under B
 }
 
 developer_scan() {
-  local d proj kb
-  # .next dirs (skip those nested in node_modules). NUL-delimited = space-safe;
-  # skip any path with a literal newline (cannot fit the TAB-line format).
-  while IFS= read -r -d '' d; do
-    [[ "$d" == *$'\n'* || "$d" == *$'\t'* ]] && continue   # TAB/newline break the candidate format
-    kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
-    printf '%s\t%s\t%s\t%s\n' "$kb" "$d" ".next — ${d#"$BASE_DIR"/}" "auto"
-  done < <(find "$BASE_DIR" \( -name .git -o -name node_modules \) -prune -o -type d -name .next -print0 2>/dev/null)
-
-  # node_modules (top-level per project), tag by activity
-  while IFS= read -r -d '' d; do
+  local proj kb d
+  # .next dirs (skip those nested in node_modules). Parallelized du via parallel_du_kb.
+  # skip any path with a literal newline or TAB (cannot fit the TAB-line format).
+  while IFS=$'\t' read -r kb d; do
     [[ "$d" == *$'\n'* || "$d" == *$'\t'* ]] && continue
-    kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
+    [[ "$kb" -gt 0 ]] || continue
+    printf '%s\t%s\t%s\t%s\n' "$kb" "$d" ".next — ${d#"$BASE_DIR"/}" "auto"
+  done < <(find "$BASE_DIR" \( -name .git -o -name node_modules \) -prune -o -type d -name .next -print0 2>/dev/null \
+    | parallel_du_kb)
+
+  # node_modules (top-level per project), tag by activity. du is parallelized; activity check is per-item (fast).
+  while IFS=$'\t' read -r kb d; do
+    [[ "$d" == *$'\n'* || "$d" == *$'\t'* ]] && continue
+    [[ "$kb" -gt 0 ]] || continue
     proj="$(_dev_project_of "$d")"
     if [[ "$proj" == "$BASE_DIR" ]]; then
       # orphan node_modules directly under BASE_DIR — no project; never run the
@@ -56,7 +57,9 @@ developer_scan() {
     else
       printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (aktiv)" "manual"
     fi
-  done < <(find "$BASE_DIR" -name .git -prune -o -type d -name node_modules -prune -print0 2>/dev/null)
+  done < <(find "$BASE_DIR" -name .git -prune -o -type d -name node_modules -prune -print0 2>/dev/null \
+    | parallel_du_kb)
+  return 0
 }
 # Note: pruning node_modules means find never descends into one, so nested
 # (package-level) node_modules are never listed — only each project's top one.

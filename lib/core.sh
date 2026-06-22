@@ -32,6 +32,20 @@ cb_auto_candidates() { # -> name \t path   (AUTO=yes cleaners, auto-flagged line
   done < <(cb_scan_all)
 }
 
+cb_auto_scan() { # -> name<TAB>kb<TAB>path<TAB>label<TAB>flags  (only AUTO=yes cleaners; never hits the Docker daemon)
+  local name auto_var auto_val line
+  for name in "${CB_CLEANERS[@]}"; do
+    auto_var="$(tr '[:lower:]' '[:upper:]' <<< "$name")_AUTO"
+    auto_val=no
+    [[ -v "$auto_var" ]] && auto_val="${!auto_var}"
+    [[ "$auto_val" == yes ]] || continue
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && printf '%s\t%s\n' "$name" "$line"
+    done < <("${name}_scan")
+  done
+  return 0
+}
+
 cb_run() { # name path... -> freed KB
   local name="$1"; shift
   "${name}_clean" "$@"
