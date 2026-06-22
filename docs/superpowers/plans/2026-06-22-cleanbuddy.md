@@ -12,6 +12,9 @@
 
 These apply to **every** task:
 
+- **Runtime bash ≥ 4.** `/usr/bin/env bash` resolves to Homebrew `/opt/homebrew/bin/bash` 5.x here; `/bin/bash` is 3.2 and lacks `declare -A`/`mapfile`. Avoid `declare -A` and `${var^^}` (use parallel arrays and `tr` for case). The launchd plist invokes the bash resolved via `command -v bash`, **never** `/bin/bash`. Entrypoints (`cleanbuddy.sh`, `cleanbuddy-watch.sh`) start with a guard: `(( ${BASH_VERSINFO[0]:-0} >= 4 )) || { echo "Cleanbuddy braucht bash >= 4 (brew install bash)"; exit 1; }`.
+- **Free space via `df -Pk`** (POSIX `-P` = one line per entry, no wrapping on long device names), column 4 = Available KB.
+- **Paths:** scanning is space-safe (`find -print0` + `read -r -d ''`). Paths containing a literal newline **or TAB** are skipped (pathological; the TAB-delimited candidate format cannot represent them). Deletion resolves symlinks across the whole path (`cd … && pwd -P`) and re-checks the resolved path against the resolved allow-roots.
 - **Sizes via `du -sk` (KB), never `ls`.** `Docker.raw` is sparse: 460 GB apparent vs. 62 GB real.
 - **Every script starts with** `#!/usr/bin/env bash` and `set -euo pipefail`. Library files (`lib/*.sh`, `config.sh`) are *sourced* — they set `set -euo pipefail` only in their own executable test/standalone context, not at source time (sourcing into `set -e` callers is fine; do NOT re-`set +e`). Use `export LC_NUMERIC=C` wherever `bc`/`printf` format numbers.
 - **No `timeout`/`gtimeout` on this machine.** Any bounded external call uses the pure-Bash `run_with_timeout` helper from `lib/docker.sh`.
@@ -130,19 +133,28 @@ format_kb() { # kb -> human
   else printf '%dK' "$kb"; fi
 }
 
-dir_size_kb() { # path -> KB (0 if missing)
-  local p="$1"
+dir_size_kb() { # path -> KB (always numeric, always exit 0)
+  # `du` often exits non-zero on permission-denied subdirs while still printing a
+  # usable total; we tolerate that so a sourced caller under `set -e` never crashes.
+  local p="$1" kb
   [[ -e "$p" ]] || { echo 0; return 0; }
-  du -sk "$p" 2>/dev/null | cut -f1
+  kb="$(du -sk "$p" 2>/dev/null | cut -f1)"
+  [[ "$kb" =~ ^[0-9]+$ ]] || kb=0
+  echo "$kb"
 }
 
-free_space_kb() { # [path] -> KB available
-  local p="${1:-$HOME}"
-  df -k "$p" | awk 'NR==2 {print $4}'
+free_space_kb() { # [path] -> KB available (always numeric, always exit 0)
+  # -P (POSIX) forces one line per entry; col 4 = Available KB. Avoids wrapping
+  # on long device names that would break NR==2/$4 parsing.
+  local p="${1:-$HOME}" kb
+  kb="$(df -Pk "$p" 2>/dev/null | awk 'NR==2 {print $4}')"
+  [[ "$kb" =~ ^[0-9]+$ ]] || kb=0
+  echo "$kb"
 }
 
 free_space_gb() { # [path] -> integer GB
   local kb; kb="$(free_space_kb "${1:-$HOME}")"
+  [[ "$kb" =~ ^[0-9]+$ ]] || kb=0   # guard empty -> no "operand expected" arithmetic error
   echo $(( kb / 1048576 ))
 }
 ```
@@ -173,7 +185,7 @@ git commit -m "Add test harness and measure module"
 - Produces:
   - `CB_ALLOWED_ROOTS` (array) — caller sets the roots under which deletion is permitted.
   - `safe_rm <path>` → returns 0 and deletes only if `path` is non-empty, absolute, contains no `..` segment, is an existing directory, and lies strictly *under* one of `CB_ALLOWED_ROOTS` (never equal to a root). Otherwise prints an error to stderr and returns 1 (deletes nothing).
-  - `with_lock <lockfile> <cmd...>` → runs `cmd` while holding an exclusive lock; returns 1 immediately if the lock is already held.
+  - `with_lock <lockfile> <cmd...>` → runs `cmd` while holding an exclusive lock; returns **75** immediately if the lock is already held (distinct from the command's own exit code), otherwise the command's exit code.
 
 - [ ] **Step 1: Write the failing test `tests/test_safety.sh`**
 
@@ -194,15 +206,39 @@ assert_fail test -d "$root/proj/node_modules"   # actually deleted
 # refusals (must delete nothing, return non-zero)
 assert_fail safe_rm ""                            # empty
 assert_fail safe_rm "$root"                       # equals a root
+assert_fail safe_rm "$root/"                       # equals a root WITH trailing slash
 assert_fail safe_rm "/etc"                        # outside roots
 mkdir -p "$root/proj2"
 assert_fail safe_rm "$root/../$(basename "$root")/proj2"  # contains ..
 assert_success test -d "$root/proj2"              # survived
 
-# lock: nested acquire of same lock fails
+# symlink escape: a symlink under root pointing outside must be refused
+outside="$(mktempdir)"; mkdir -p "$outside/secret"
+ln -s "$outside/secret" "$root/link"
+assert_fail safe_rm "$root/link"                  # refused (is a symlink itself)
+assert_success test -d "$outside/secret"          # target untouched
+
+# parent-symlink escape: a real dir reached THROUGH a symlinked parent is refused
+mkdir -p "$outside/sub"
+ln -s "$outside" "$root/extlink"                  # symlinked parent pointing outside
+assert_fail safe_rm "$root/extlink/sub"           # resolves to $outside/sub -> outside roots
+assert_success test -d "$outside/sub"             # target untouched
+rm -rf "$outside"
+
+# lock: live owner blocks; dead-PID recovers at once; OLD empty recovers; YOUNG empty blocks (race-safe)
 lock="$root/.lock"
-with_lock "$lock" bash -c "exit 0"
-assert_success test -e "$lock" || true   # lock dir/file may or may not persist; just ensure no crash
+mkdir "$lock"; echo 999999 > "$lock/pid"          # held by a dead PID -> stale
+assert_success with_lock "$lock" true             # recovered immediately
+assert_fail test -d "$lock"                        # released after run
+mkdir "$lock"; touch -t 202001010000 "$lock"      # OLD empty lock = crash long ago
+assert_success with_lock "$lock" true             # old + empty -> stale -> recovered
+assert_fail test -d "$lock"
+mkdir "$lock"                                      # YOUNG empty lock = another acquirer mid-flight
+assert_fail with_lock "$lock" true                # must block (no TOCTOU race)
+rm -rf "$lock"
+mkdir "$lock"; echo "$$" > "$lock/pid"            # held by THIS live process
+assert_fail with_lock "$lock" true                # blocked
+rm -rf "$lock"
 rm -rf "$root"
 cb_test_summary
 ```
@@ -227,27 +263,58 @@ _cb_under_root() { # path root -> 0 if path is strictly under root
 }
 
 safe_rm() { # path
-  local p="$1" r ok=1
+  local p="$1" r root ok=1 realp realroot
   [[ -n "$p" ]]            || { echo "safe_rm: empty path refused" >&2; return 1; }
   [[ "$p" == /* ]]        || { echo "safe_rm: non-absolute path refused: $p" >&2; return 1; }
   [[ "$p" != *".."* ]]    || { echo "safe_rm: path contains '..' refused: $p" >&2; return 1; }
+  # normalize: strip trailing slashes so "/root/" cannot bypass the equality check
+  while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
+  [[ ! -L "$p" ]]         || { echo "safe_rm: refusing to delete a symlink: $p" >&2; return 1; }
   [[ -d "$p" ]]           || { echo "safe_rm: not a directory: $p" >&2; return 1; }
+  # Resolve symlinks across the WHOLE path (parents included) via `cd … && pwd -P`
+  # and re-check against the resolved roots, so a symlinked parent cannot escape
+  # the allowlist. (macOS has no reliable `realpath`; pwd -P resolves links.)
+  realp="$(cd "$p" 2>/dev/null && pwd -P)" || { echo "safe_rm: cannot resolve: $p" >&2; return 1; }
   for r in "${CB_ALLOWED_ROOTS[@]}"; do
-    [[ "$p" == "$r" ]] && { echo "safe_rm: refusing to delete a root: $p" >&2; return 1; }
-    if _cb_under_root "$p" "$r"; then ok=0; break; fi
+    root="$r"; while [[ "$root" == */ && "$root" != "/" ]]; do root="${root%/}"; done
+    realroot="$(cd "$root" 2>/dev/null && pwd -P)" || continue
+    [[ "$realp" == "$realroot" ]] && { echo "safe_rm: refusing to delete a root: $realp" >&2; return 1; }
+    if _cb_under_root "$realp" "$realroot"; then ok=0; break; fi
   done
   [[ "$ok" -eq 0 ]] || { echo "safe_rm: path outside allowed roots: $p" >&2; return 1; }
-  rm -rf "$p"
+  rm -rf "$realp"
 }
 
+# Lock via mkdir + pidfile. Releases immediately after the command (no trap
+# reliance). Recovery: a DEAD-PID lock is stolen at once; an EMPTY pidfile is
+# only treated as stale once the lock is older than STALE_SECS — so two racing
+# acquirers can't both see "empty -> stale" and both proceed (TOCTOU-safe),
+# while a real crash (which leaves an empty lock) still self-heals after an hour.
+# Returns 75 when the lock cannot be acquired; otherwise the command's exit code.
 with_lock() { # lockfile cmd...
   local lock="$1"; shift
+  local STALE_SECS=3600
   if ! mkdir "$lock" 2>/dev/null; then
-    echo "with_lock: already locked: $lock" >&2; return 1
+    local opid now mtime age
+    opid="$(cat "$lock/pid" 2>/dev/null || echo "")"
+    if [[ -n "$opid" ]] && kill -0 "$opid" 2>/dev/null; then
+      echo "with_lock: already locked: $lock" >&2; return 75            # live owner
+    elif [[ -z "$opid" ]]; then
+      now="$(date +%s)"; mtime="$(stat -f '%m' "$lock" 2>/dev/null || echo "$now")"
+      age=$(( now - mtime ))
+      if (( age < STALE_SECS )); then
+        echo "with_lock: already locked: $lock" >&2; return 75          # young + empty: acquiring
+      fi
+    fi
+    # dead PID, or old + empty -> stale: steal it
+    rm -rf "$lock"
+    mkdir "$lock" 2>/dev/null || { echo "with_lock: already locked: $lock" >&2; return 75; }
   fi
-  # shellcheck disable=SC2064
-  trap "rmdir '$lock' 2>/dev/null || true" RETURN
-  "$@"
+  echo "$$" > "$lock/pid"
+  local rc=0
+  "$@" || rc=$?
+  rm -rf "$lock"
+  return "$rc"
 }
 ```
 
@@ -277,6 +344,7 @@ git commit -m "Add guarded safe_rm and locking"
   - Globals after load: `THRESHOLD_GB`, `INACTIVE_DAYS`, `BASE_DIR`, `WATCH_HOUR`, `ENABLE_DEVELOPER/PNPM/CACHES/DOCKER`, `CB_CONFIG_DIR`, `CB_CONFIG_FILE`, `CB_HISTORY_FILE`, `CB_LOCK_FILE`.
   - `cb_history_append <mode> <freed_kb> <before_kb> <after_kb>` → appends one line.
   - `cb_history_last` → prints last history line (empty if none).
+  - `cb_history_last_human` → relative form for the menu, e.g. `vor 3 Tagen, 9.1G frei gemacht` (depends on `format_kb`).
 
 - [ ] **Step 1: Write the failing test `tests/test_config.sh`**
 
@@ -287,6 +355,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/helpers.sh"
 
 export XDG_CONFIG_HOME="$(mktempdir)"
+source "$DIR/../lib/measure.sh"   # format_kb, used by cb_history_last_human
 source "$DIR/../config.sh"
 cb_load_config
 
@@ -296,12 +365,14 @@ assert_success test -d "$CB_CONFIG_DIR"
 
 # user override
 printf 'THRESHOLD_GB=10\n' > "$CB_CONFIG_FILE"
+chmod 600 "$CB_CONFIG_FILE"   # deterministic regardless of caller umask (else load may refuse it)
 cb_load_config
 assert_eq "$THRESHOLD_GB" "10" "override threshold"
 
 cb_history_append "auto" 1000 2000 3000
 assert_contains "$(cb_history_last)" "auto" "history records mode"
 assert_contains "$(cb_history_last)" "1000" "history records freed kb"
+assert_contains "$(cb_history_last_human)" "frei gemacht" "relative history form"
 
 rm -rf "$XDG_CONFIG_HOME"
 cb_test_summary
@@ -335,15 +406,31 @@ cb_load_config() {
   mkdir -p "$CB_CONFIG_DIR"
 
   if [[ -f "$CB_CONFIG_FILE" ]]; then
-    # shellcheck disable=SC1090
-    source "$CB_CONFIG_FILE"
+    # The config is a sourced shell file (by design). Source it only if it is
+    # owned by us AND not group/world-writable — otherwise another user could
+    # inject code that runs as us.
+    local perm; perm="$(stat -f '%Lp' "$CB_CONFIG_FILE" 2>/dev/null || echo 600)"
+    if [[ ! -O "$CB_CONFIG_FILE" ]]; then
+      echo "cleanbuddy: $CB_CONFIG_FILE gehört nicht dir — wird ignoriert." >&2
+    elif [[ "${perm: -1}" =~ [2367] || "${perm: -2:1}" =~ [2367] ]]; then
+      echo "cleanbuddy: $CB_CONFIG_FILE ist group/world-writable — wird ignoriert (chmod 600)." >&2
+    else
+      # shellcheck disable=SC1090
+      source "$CB_CONFIG_FILE"
+    fi
   fi
 
-  # Deletion is only ever allowed under these roots.
+  # Normalize BASE_DIR (strip trailing slashes) so `dirname` comparisons such as
+  # the orphan-node_modules check `[[ $proj == $BASE_DIR ]]` are stable.
+  while [[ "$BASE_DIR" == */ && "$BASE_DIR" != "/" ]]; do BASE_DIR="${BASE_DIR%/}"; done
+
+  # Deletion is only ever allowed strictly UNDER these roots (never a root itself).
+  # Xcode root is the PARENT of DerivedData so that DerivedData — a deletion
+  # target — is a child and therefore deletable.
   CB_ALLOWED_ROOTS=(
     "$BASE_DIR"
     "$HOME/Library/Caches"
-    "$HOME/Library/Developer/Xcode/DerivedData"
+    "$HOME/Library/Developer/Xcode"
   )
 }
 
@@ -352,6 +439,19 @@ cb_history_append() { # mode freed_kb before_kb after_kb
 }
 
 cb_history_last() { [[ -f "$CB_HISTORY_FILE" ]] && tail -n 1 "$CB_HISTORY_FILE" || true; }
+
+# Relative form for the menu, e.g. "vor 3 Tagen, 9.1G frei gemacht".
+# (format_kb comes from measure.sh, sourced before config.sh in the entrypoints.)
+cb_history_last_human() {
+  local line ts freed when now days
+  line="$(cb_history_last)"; [[ -n "$line" ]] || return 0
+  ts="$(printf '%s' "$line" | cut -f1)"; freed="$(printf '%s' "$line" | cut -f3)"
+  when="$(date -j -f '%Y-%m-%dT%H:%M:%S' "$ts" +%s 2>/dev/null || echo 0)"
+  now="$(date +%s)"
+  if [[ "$when" -eq 0 ]]; then printf '%s' "$ts"; return 0; fi
+  days=$(( (now - when) / 86400 ))
+  printf 'vor %d Tagen, %s frei gemacht' "$days" "$(format_kb "$freed")"
+}
 ```
 
 - [ ] **Step 4: Run tests — expect pass**
@@ -417,11 +517,12 @@ Expected: FAIL (`lib/report.sh` missing).
 export LC_NUMERIC=C
 
 bar() { # val max [width]
-  local val="$1" max="$2" width="${3:-20}" filled
+  local val="$1" max="$2" width="${3:-20}" filled i out=''
   [[ "$max" -gt 0 ]] || return 0
   filled=$(( val * width / max ))
   [[ "$filled" -eq 0 && "$val" -gt 0 ]] && filled=1
-  [[ "$filled" -gt 0 ]] && printf '█%.0s' $(seq 1 "$filled")
+  for (( i = 0; i < filled; i++ )); do out+='█'; done   # pure bash, no seq
+  printf '%s' "$out"
 }
 
 sum_kb() { # stdin: candidate lines -> total KB
@@ -505,9 +606,20 @@ mkdir -p "$BASE_DIR/old/node_modules/y"
     && echo hi > a.txt && git add a.txt \
     && GIT_AUTHOR_DATE="2020-01-01T00:00:00" GIT_COMMITTER_DATE="2020-01-01T00:00:00" git commit -qm init )
 echo data > "$BASE_DIR/old/node_modules/y/f"
+# make the old project's source file genuinely old too (so BOTH signals are old)
+touch -t 202001010000 "$BASE_DIR/old/a.txt"
+
+# old-commit-but-recently-touched: old commit, but a freshly modified source
+# file -> uncommitted activity -> must count as ACTIVE (not inactive)
+mkdir -p "$BASE_DIR/touched/node_modules/z"
+( cd "$BASE_DIR/touched" && git init -q && git config user.email t@t && git config user.name t \
+    && echo hi > a.txt && git add a.txt \
+    && GIT_AUTHOR_DATE="2020-01-01T00:00:00" GIT_COMMITTER_DATE="2020-01-01T00:00:00" git commit -qm init )
+echo "work in progress" > "$BASE_DIR/touched/a.txt"   # mtime = now
 
 assert_fail developer_project_inactive "$BASE_DIR/active" 30   # active -> not inactive
-assert_success developer_project_inactive "$BASE_DIR/old" 30   # old -> inactive
+assert_success developer_project_inactive "$BASE_DIR/old" 30   # all signals old -> inactive
+assert_fail developer_project_inactive "$BASE_DIR/touched" 30  # old commit but fresh file -> active
 
 scan="$(developer_scan)"
 assert_contains "$scan" "$BASE_DIR/active/.next" ".next listed"
@@ -539,17 +651,25 @@ DEVELOPER_TITLE="Developer (.next + node_modules)"
 DEVELOPER_AUTO="yes"
 
 developer_project_inactive() { # dir days -> 0 if inactive
-  local dir="$1" days="$2" cutoff now last
+  # Inactive only if ALL activity signals are old: max(last commit, newest
+  # working-tree source mtime). This avoids auto-deleting node_modules of a
+  # project with uncommitted work or a fresh `git init` (no commits yet).
+  local dir="$1" days="$2" cutoff now commit_ct file_mt last
   now="$(date +%s)"
   cutoff=$(( now - days * 86400 ))
+  commit_ct=0
   if [[ -d "$dir/.git" ]]; then
-    last="$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)"
-  else
-    # newest mtime among source files (skip heavy/irrelevant dirs)
-    last="$(find "$dir" \( -name node_modules -o -name .next -o -name .git \) -prune -o -type f -print0 2>/dev/null \
-      | xargs -0 stat -f '%m' 2>/dev/null | sort -rn | head -1)"
-    [[ -z "$last" ]] && last=0
+    commit_ct="$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)"
+    [[ -z "$commit_ct" ]] && commit_ct=0
   fi
+  # newest mtime among source files (skip heavy/irrelevant dirs).
+  # `|| true`: `head -1` closes the pipe early (SIGPIPE upstream) AND BSD xargs
+  # runs `stat` once even with no input — either makes the pipeline non-zero
+  # under pipefail, which would abort a `set -e` caller. Tolerate both.
+  file_mt="$(find "$dir" \( -name node_modules -o -name .next -o -name .git \) -prune -o -type f -print0 2>/dev/null \
+    | xargs -0 stat -f '%m' 2>/dev/null | sort -rn | head -1 || true)"
+  [[ "$file_mt" =~ ^[0-9]+$ ]] || file_mt=0
+  last=$(( commit_ct > file_mt ? commit_ct : file_mt ))
   [[ "$last" -lt "$cutoff" ]]
 }
 
@@ -560,26 +680,32 @@ _dev_project_of() { # path(.next or node_modules) -> nearest project dir under B
 
 developer_scan() {
   local d proj kb
-  # .next dirs (skip those nested in node_modules)
-  while IFS= read -r d; do
-    [[ -n "$d" ]] || continue
+  # .next dirs (skip those nested in node_modules). NUL-delimited = space-safe;
+  # skip any path with a literal newline (cannot fit the TAB-line format).
+  while IFS= read -r -d '' d; do
+    [[ "$d" == *$'\n'* || "$d" == *$'\t'* ]] && continue   # TAB/newline break the candidate format
     kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
     printf '%s\t%s\t%s\t%s\n' "$kb" "$d" ".next — ${d#"$BASE_DIR"/}" "auto"
-  done < <(find "$BASE_DIR" -name .next -type d -not -path '*/node_modules/*' 2>/dev/null)
+  done < <(find "$BASE_DIR" \( -name .git -o -name node_modules \) -prune -o -type d -name .next -print0 2>/dev/null)
 
   # node_modules (top-level per project), tag by activity
-  while IFS= read -r d; do
-    [[ -n "$d" ]] || continue
+  while IFS= read -r -d '' d; do
+    [[ "$d" == *$'\n'* || "$d" == *$'\t'* ]] && continue
     kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
     proj="$(_dev_project_of "$d")"
-    if developer_project_inactive "$proj" "$INACTIVE_DAYS"; then
+    if [[ "$proj" == "$BASE_DIR" ]]; then
+      # orphan node_modules directly under BASE_DIR — no project; never run the
+      # (expensive, whole-tree) activity check on BASE_DIR. Safe to drop.
+      printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (verwaist)" "auto"
+    elif developer_project_inactive "$proj" "$INACTIVE_DAYS"; then
       printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/}" "auto"
     else
       printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (aktiv)" "manual"
     fi
-  done < <(find "$BASE_DIR" -name node_modules -type d -maxdepth 3 \
-      -not -path '*/node_modules/*/node_modules*' -not -path '*/.next/node_modules' 2>/dev/null)
+  done < <(find "$BASE_DIR" -name .git -prune -o -type d -name node_modules -prune -print0 2>/dev/null)
 }
+# Note: pruning node_modules means find never descends into one, so nested
+# (package-level) node_modules are never listed — only each project's top one.
 
 developer_clean() { # path...
   local total=0 kb p
@@ -715,7 +841,7 @@ git commit -m "Add pnpm store cleaner"
 - Consumes: `dir_size_kb`, `safe_rm`.
 - Produces: `CACHES_TITLE`, `CACHES_AUTO="yes"`; `caches_paths` → prints the known cache dirs that exist (one per line); `caches_scan` → candidate per existing cache dir (flag `auto`); `caches_clean <path>...` → `safe_rm` each (only the contents-bearing cache dirs), prints freed KB.
 
-Note: `brew cleanup -s` is intentionally **excluded** from the auto path (it's a command, not a guarded path under `CB_ALLOWED_ROOTS`); it is offered only as a manual extra in the orchestrator (Task 10) and is out of scope here.
+Note: `brew cleanup -s` is intentionally **out of scope** (it's a command, not a guarded path under `CB_ALLOWED_ROOTS`, and usually frees little). YAGNI — not implemented in any task.
 
 - [ ] **Step 1: Write the failing test `tests/test_caches.sh`**
 
@@ -770,6 +896,7 @@ caches_scan() {
   local p kb
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
+    [[ "$p" == *$'\n'* || "$p" == *$'\t'* ]] && continue   # candidate format is TAB-delimited
     kb="$(dir_size_kb "$p")"; [[ "$kb" -gt 0 ]] || continue
     printf '%s\t%s\t%s\t%s\n' "$kb" "$p" "Cache — ${p#"$HOME"/}" "auto"
   done < <(caches_paths)
@@ -845,9 +972,12 @@ source "$DIR/../lib/cleaners/docker.sh"
 chmod +x "$DIR/stubs/docker"
 export PATH="$DIR/stubs:$PATH"
 
-# run_with_timeout returns 124 when the command overruns
+# run_with_timeout: 124 only on real timeout; real exit codes preserved otherwise
 assert_eq "$(run_with_timeout 1 sleep 3; echo $?)" "124" "timeout fires"
-assert_eq "$(run_with_timeout 2 true; echo $?)" "0" "fast command ok"
+assert_eq "$(run_with_timeout 2 true; echo $?)" "0" "fast success -> 0"
+assert_eq "$(run_with_timeout 2 false; echo $?)" "1" "fast failure keeps exit code (not 124)"
+# the internal killer kill/wait must not abort a caller under `set -e`
+assert_eq "$( set -e; run_with_timeout 2 true && echo ok )" "ok" "no set -e crash from killer waits"
 
 export DOCKER_STUB_MODE=up
 assert_success docker_daemon_ready
@@ -855,7 +985,7 @@ assert_contains "$(docker_scan)" "guarded" "scan marks guarded"
 
 # clean parses reclaimed space and never passes --volumes (stub exits 99 if it sees it)
 freed="$(docker_clean)"
-assert_success test "$freed" -ge 0
+assert_eq "$freed" "1572864" "1.5GB reclaimed -> 1572864 KB (unit converted)"
 assert_fail docker_clean --volumes            # explicit refusal
 
 export DOCKER_STUB_MODE=down
@@ -874,17 +1004,29 @@ Expected: FAIL (`lib/cleaners/docker.sh` missing).
 ```bash
 #!/usr/bin/env bash
 # Cleaner: Docker prune (manual + guarded only). SOURCE this file.
+export LC_NUMERIC=C   # docker_clean uses bc on decimal sizes (e.g. 1.5GB)
 DOCKER_TITLE="Docker (system prune, ohne Volumes)"
 DOCKER_AUTO="no"
 
 run_with_timeout() { # secs cmd...   (no gtimeout on this machine)
+  # Returns the command's real exit code; returns 124 ONLY on timeout.
   local secs="$1"; shift
   "$@" & local pid=$!
-  ( sleep "$secs"; kill -TERM "$pid" 2>/dev/null ) & local watcher=$!
-  if wait "$pid" 2>/dev/null; then
-    kill -TERM "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; return 0
+  ( sleep "$secs"; kill -TERM "$pid" 2>/dev/null ) & local killer=$!
+  local rc=0
+  wait "$pid" 2>/dev/null || rc=$?
+  # NOTE: every kill/wait on the killer is `|| true`-guarded — a terminated
+  # `wait` returns 143 which would abort callers running under `set -e`.
+  if kill -0 "$killer" 2>/dev/null; then
+    # killer still sleeping => command finished first => NOT a timeout.
+    pkill -P "$killer" 2>/dev/null || true     # kill the child `sleep` FIRST (else it orphans to PID 1)
+    kill -TERM "$killer" 2>/dev/null || true   # then the subshell itself
+    wait "$killer" 2>/dev/null || true
+    return "$rc"
   else
-    kill -TERM "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; return 124
+    # killer already exited => its sleep elapsed and it killed us => timeout.
+    wait "$killer" 2>/dev/null || true
+    return 124
   fi
 }
 
@@ -895,11 +1037,13 @@ docker_daemon_ready() {
 
 docker_reclaimable_kb() {
   docker_daemon_ready || { echo 0; return 0; }
-  # Sum 'Reclaimable' GB/MB values from JSON; best-effort, defaults to 0.
+  # Sum 'Reclaimable' values from JSON. Robust: rows without a parseable size
+  # (e.g. "0B", "-", null) are skipped via `capture(...)?` rather than aborting.
   docker system df --format json 2>/dev/null | jq -rs '
-    [ .[] | .Reclaimable | capture("(?<n>[0-9.]+)(?<u>[GMK]?)B") |
-      (.n|tonumber) * (if .u=="G" then 1048576 elif .u=="M" then 1024 elif .u=="K" then 1 else 0.0009765625 end)
-    ] | add | floor' 2>/dev/null || echo 0
+    [ .[] | (.Reclaimable // "" | capture("(?<n>[0-9.]+)(?<u>[GMKkTt]?)B")?)
+      | select(. != null)
+      | (.n|tonumber) * (if (.u=="T" or .u=="t") then 1073741824 elif .u=="G" then 1048576 elif .u=="M" then 1024 elif (.u=="K" or .u=="k") then 1 else 0.001 end)
+    ] | (add // 0) | floor' 2>/dev/null || echo 0
 }
 
 docker_scan() {
@@ -912,10 +1056,19 @@ docker_clean() { # args... — must never include --volumes
   local a
   for a in "$@"; do [[ "$a" == "--volumes" ]] && { echo "docker_clean: --volumes is forbidden" >&2; return 1; }; done
   docker_daemon_ready || { echo 0; return 0; }
-  local out gb
+  local out line num unit
   out="$(docker system prune -af 2>/dev/null || true)"
-  gb="$(printf '%s\n' "$out" | sed -n 's/.*Total reclaimed space: \([0-9.]*\).*/\1/p' | head -1)"
-  [[ -n "$gb" ]] && echo "$(echo "scale=0; $gb*1048576/1" | bc)" || echo 0
+  # Parse "Total reclaimed space: 1.5GB" — keep BOTH number and unit, -> KB.
+  # Docker emits lowercase "kB" for kilobytes, so the unit class includes k/K.
+  line="$(printf '%s\n' "$out" | sed -n 's/.*Total reclaimed space: *\([0-9.]*[KMGTkmgt]*B\).*/\1/p' | head -1)"
+  [[ -n "$line" ]] || { echo 0; return 0; }
+  num="$(printf '%s' "$line" | sed -n 's/^\([0-9.]*\).*/\1/p')"
+  unit="$(printf '%s' "$line" | sed -n 's/^[0-9.]*\([KMGTkmgt]*\)B$/\1/p' | tr '[:lower:]' '[:upper:]')"
+  local factor
+  case "$unit" in
+    G) factor=1048576 ;; M) factor=1024 ;; K) factor=1 ;; T) factor=1073741824 ;; *) factor=0 ;;  # plain B -> ~0 KB
+  esac
+  echo "$(echo "scale=0; ($num*$factor)/1" | bc)"
 }
 ```
 
@@ -1031,7 +1184,7 @@ git commit -m "Add gum UI helpers and notification"
   - `cb_auto_candidates` → from `cb_scan_all`, keeps only lines whose cleaner has `AUTO=yes` **and** whose flags contain `auto`. Prints `name \t path` pairs.
   - `cb_run <name> <path>...` → dispatches to `<name>_clean`, echoes freed KB.
   - `cb_run_auto` → runs every cleaner over its `cb_auto_candidates` paths, echoes total freed KB.
-- `cleanbuddy.sh` parses args: no args → menu; `--scan` → print scan tables; `--auto` → run auto set; `--help`.
+- `cleanbuddy.sh` starts with the bash≥4 guard, then parses args: no args → full menu (Frühjahrsputz, Auswählen…, Nur scannen, Docker…, Verlauf, Einstellungen, Beenden — spec Section 4); `--scan` → scan tables; `--auto` → run auto set; `uninstall`/`--uninstall` → delegates to `install.sh --uninstall` (spec Section 8); `--help`. Docker is reachable only via the guarded `cmd_docker` (extra red confirm, never `--volumes`).
 
 - [ ] **Step 1: Write the failing test `tests/test_core.sh`**
 
@@ -1096,10 +1249,12 @@ cb_scan_all() { # -> name \t kb \t path \t label \t flags
 }
 
 cb_auto_candidates() { # -> name \t path   (AUTO=yes cleaners, auto-flagged lines)
-  local name kb path label flags auto_var
+  local name kb path label flags auto_var auto_val
   while IFS=$'\t' read -r name kb path label flags; do
     auto_var="$(tr '[:lower:]' '[:upper:]' <<< "$name")_AUTO"
-    [[ "${!auto_var:-no}" == yes ]] || continue
+    auto_val=no
+    [[ -v "$auto_var" ]] && auto_val="${!auto_var}"   # set-u-safe: only indirect-expand if set
+    [[ "$auto_val" == yes ]] || continue
     [[ ",$flags," == *",auto,"* ]] || continue
     printf '%s\t%s\n' "$name" "$path"
   done < <(cb_scan_all)
@@ -1111,14 +1266,25 @@ cb_run() { # name path... -> freed KB
 }
 
 cb_run_auto() { # -> total freed KB
-  local total=0 name path
-  declare -A buckets=()
-  while IFS=$'\t' read -r name path; do
-    buckets[$name]+="$path"$'\n'
-  done < <(cb_auto_candidates)
-  for name in "${!buckets[@]}"; do
-    local -a paths=(); while IFS= read -r p; do [[ -n "$p" ]] && paths+=("$p"); done <<< "${buckets[$name]}"
-    [[ ${#paths[@]} -gt 0 ]] && total=$(( total + $(cb_run "$name" "${paths[@]}") ))
+  # No associative arrays (must run under bash 3.2 via launchd). Iterate cleaners
+  # in registry order; for each AUTO=yes cleaner, collect its auto-flagged paths.
+  local total=0 name auto_var auto_val title_var title kb path label flags
+  for name in "${CB_CLEANERS[@]}"; do
+    auto_var="$(tr '[:lower:]' '[:upper:]' <<< "$name")_AUTO"
+    auto_val=no
+    [[ -v "$auto_var" ]] && auto_val="${!auto_var}"   # set-u-safe
+    [[ "$auto_val" == yes ]] || continue
+    local -a paths=()
+    while IFS=$'\t' read -r kb path label flags; do
+      [[ ",$flags," == *",auto,"* ]] || continue
+      paths+=("$path")
+    done < <("${name}_scan")
+    if [[ ${#paths[@]} -gt 0 ]]; then
+      title_var="$(tr '[:lower:]' '[:upper:]' <<< "$name")_TITLE"
+      title="$name"; [[ -v "$title_var" ]] && title="${!title_var}"
+      printf '· %s …\n' "$title" >&2   # per-category progress (stderr; watcher logs it)
+      total=$(( total + $(cb_run "$name" "${paths[@]}") ))
+    fi
   done
   echo "$total"
 }
@@ -1134,7 +1300,14 @@ Expected: PASS.
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+(( ${BASH_VERSINFO[0]:-0} >= 4 )) || { echo "Cleanbuddy braucht bash >= 4 (brew install bash)"; exit 1; }
+# Resolve symlinks so the installed ~/.local/bin/cleanbuddy symlink still locates lib/.
+_SRC="${BASH_SOURCE[0]}"
+while [[ -L "$_SRC" ]]; do
+  _D="$(cd -P "$(dirname "$_SRC")" && pwd)"; _SRC="$(readlink "$_SRC")"
+  [[ "$_SRC" != /* ]] && _SRC="$_D/$_SRC"
+done
+ROOT="$(cd -P "$(dirname "$_SRC")" && pwd)"
 source "$ROOT/lib/measure.sh"; source "$ROOT/lib/safety.sh"; source "$ROOT/lib/report.sh"
 source "$ROOT/lib/ui.sh"; source "$ROOT/config.sh"
 source "$ROOT/lib/cleaners/developer.sh"; source "$ROOT/lib/cleaners/pnpm.sh"
@@ -1142,47 +1315,120 @@ source "$ROOT/lib/cleaners/caches.sh"; source "$ROOT/lib/cleaners/docker.sh"
 source "$ROOT/lib/core.sh"
 cb_load_config; cb_build_registry
 
+_title_of() { local v t; v="$(tr '[:lower:]' '[:upper:]' <<< "$1")_TITLE"; t="$1"; [[ -v "$v" ]] && t="${!v}"; printf '%s' "$t"; }
+
+# Run a destructive command holding the shared lock so a manual run and the
+# launchd watcher never clean concurrently (spec Section 6).
+_run_locked() { # cmd...
+  # with_lock returns 75 ONLY when it could not acquire the lock; any other
+  # non-zero is the command's own failure (don't mislabel it as "busy").
+  local rc=0
+  with_lock "$CB_LOCK_FILE" "$@" || rc=$?
+  [[ "$rc" -eq 75 ]] && echo "⏳ Es läuft bereits ein Putz (Wächter aktiv?) — bitte gleich erneut versuchen."
+  return 0
+}
+
 cmd_scan() {
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
   local name
   for name in "${CB_CLEANERS[@]}"; do
-    local title_var; title_var="$(tr '[:lower:]' '[:upper:]' <<< "$name")_TITLE"
-    "${name}_scan" | render_candidates "${!title_var}" 10
+    "${name}_scan" | render_candidates "$(_title_of "$name")" 10
     echo
   done
 }
 
-cmd_spring_clean() { # all AUTO-eligible, with confirm + before/after
-  local before after freed
+cmd_spring_clean() { # all AUTO-eligible: dry-run preview -> confirm -> clean -> before/after
+  local before after freed preview est
   before="$(free_space_kb "$BASE_DIR")"
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
-  ui_confirm "Frühjahrsputz: alle sicheren Kategorien aufräumen?" || { echo "Abgebrochen."; return 0; }
-  freed="$(cb_run_auto)"
+  # Dry-run preview: exactly the auto-eligible candidates (flag 'auto') + estimate.
+  preview="$(cb_scan_all | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/ {print $2"\t"$3"\t"$4"\t"$5}')"
+  if [[ -z "$preview" ]]; then echo "Nichts Sicheres zu putzen 🎉"; return 0; fi
+  printf '%s\n' "$preview" | render_candidates "Vorschau — wird geputzt" 15
+  est="$(printf '%s\n' "$preview" | sum_kb)"
+  printf '\nGeschätzter Gewinn: %s\n\n' "$(format_kb "$est")"
+  ui_confirm "Frühjahrsputz starten?" || { echo "Abgebrochen."; return 0; }
+  freed="$(cb_run_auto)"      # prints per-category progress to stderr while running
   after="$(free_space_kb "$BASE_DIR")"
   cb_history_append "manual" "$freed" "$before" "$after"
   printf '✅ %s frei gemacht. Frei: %s → %s\n' "$(format_kb "$freed")" "$(format_kb "$before")" "$(format_kb "$after")"
 }
 
+cmd_select() { # interactive multi-select over all non-docker candidates
+  ui_have_gum || { echo "Auswählen braucht gum."; return 0; }
+  local lines chosen name path freed=0 before after idx row
+  lines="$(cb_scan_all | grep -v $'\tdocker://' || true)"   # || true: empty scan must not trip set -e
+  [[ -n "$lines" ]] || { echo "Nichts zu putzen."; return 0; }
+  before="$(free_space_kb "$BASE_DIR")"
+  # show "index  size  label"; map the chosen index back to name+path
+  chosen="$(printf '%s\n' "$lines" | awk -F'\t' '{printf "%s\t%s  %s\n",NR,$2,$4}' \
+    | gum choose --no-limit --header "Auswählen (Space) — Enter putzt" | cut -f1 || true)"
+  [[ -n "$chosen" ]] || { echo "Nichts gewählt."; return 0; }
+  while IFS= read -r idx; do
+    [[ -n "$idx" ]] || continue
+    row="$(printf '%s\n' "$lines" | sed -n "${idx}p")"
+    name="$(printf '%s' "$row" | cut -f1)"; path="$(printf '%s' "$row" | cut -f3)"
+    freed=$(( freed + $(cb_run "$name" "$path") ))
+  done <<< "$chosen"
+  after="$(free_space_kb "$BASE_DIR")"
+  cb_history_append "manual" "$freed" "$before" "$after"
+  printf '✅ %s frei gemacht.\n' "$(format_kb "$freed")"
+}
+
+cmd_docker() { # guarded: never auto, extra red confirm, no --volumes
+  docker_daemon_ready || { echo "Docker-Daemon nicht erreichbar — bitte Docker Desktop starten."; return 0; }
+  docker_scan | render_candidates "Docker" 5; echo
+  ui_confirm_danger "docker system prune -af (ohne --volumes, Volumes/DB bleiben) ausführen?" || { echo "Abgebrochen."; return 0; }
+  local freed; freed="$(docker_clean)"
+  printf '✅ Docker: %s zurückgewonnen.\n' "$(format_kb "$freed")"
+  echo "Hinweis: Docker.raw schrumpft erst über Docker Desktop → Settings → Troubleshoot → Purge."
+}
+
+cmd_history() {
+  [[ -f "$CB_HISTORY_FILE" ]] || { echo "Noch kein Verlauf."; return 0; }
+  echo "Zeit                 Modus  Frei gemacht"
+  awk -F'\t' '{printf "%s  %-5s  %s KB\n",$1,$2,$3}' "$CB_HISTORY_FILE" | tail -20
+}
+
+cmd_auto() { cb_run_auto >/dev/null; }   # CLI --auto: run the auto set, discard the KB total
+
+cmd_settings() {
+  echo "Config: $CB_CONFIG_FILE"
+  printf 'THRESHOLD_GB=%s  INACTIVE_DAYS=%s  WATCH_HOUR=%s\n' "$THRESHOLD_GB" "$INACTIVE_DAYS" "$WATCH_HOUR"
+  printf 'BASE_DIR=%s\n' "$BASE_DIR"
+  printf 'ENABLE: developer=%s pnpm=%s caches=%s docker=%s\n' \
+    "$ENABLE_DEVELOPER" "$ENABLE_PNPM" "$ENABLE_CACHES" "$ENABLE_DOCKER"
+  echo "(Werte in $CB_CONFIG_FILE bearbeiten.)"
+}
+
 main_menu() {
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
-  [[ -n "$(cb_history_last)" ]] && printf 'Letzter Putz: %s\n' "$(cb_history_last | cut -f1)"
+  [[ -n "$(cb_history_last)" ]] && printf 'Letzter Putz: %s\n' "$(cb_history_last_human)"
   local choice
   if ui_have_gum; then
-    choice="$(gum choose "Frühjahrsputz (alles Sichere)" "Nur scannen" "Beenden")"
+    choice="$(gum choose \
+      "Frühjahrsputz (alles Sichere)" "Auswählen…" "Nur scannen" \
+      "Docker…" "Verlauf" "Einstellungen" "Beenden")"
   else
-    echo "1) Frühjahrsputz  2) Nur scannen  3) Beenden"; read -r choice
+    echo "1) Frühjahrsputz 2) Auswählen 3) Scannen 4) Docker 5) Verlauf 6) Einstellungen 7) Beenden"
+    read -r choice
   fi
   case "$choice" in
-    "Frühjahrsputz"*|1) cmd_spring_clean ;;
-    "Nur scannen"|2) cmd_scan ;;
+    "Frühjahrsputz"*|1) _run_locked cmd_spring_clean ;;   # destructive -> locked
+    "Auswählen"*|2) _run_locked cmd_select ;;             # destructive -> locked
+    "Nur scannen"|3) cmd_scan ;;                            # read-only
+    "Docker"*|4) _run_locked cmd_docker ;;                # destructive -> locked
+    "Verlauf"|5) cmd_history ;;                             # read-only
+    "Einstellungen"|6) cmd_settings ;;                     # read-only
     *) echo "Tschüss 🧹" ;;
   esac
 }
 
 case "${1:-}" in
-  --scan) cmd_scan ;;
-  --auto) cb_run_auto >/dev/null; echo "auto done" ;;
-  -h|--help) echo "Usage: cleanbuddy [--scan|--auto|--help]"; echo "(no args = interactive menu)";;
+  --scan) cmd_scan ;;                                       # read-only, no lock
+  --auto) _run_locked cmd_auto; echo "auto done" ;;
+  uninstall|--uninstall) bash "$ROOT/install.sh" --uninstall ;;
+  -h|--help) echo "Usage: cleanbuddy [--scan|--auto|uninstall|--help]"; echo "(keine Args = interaktives Menü)";;
   "") main_menu ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -1268,7 +1514,8 @@ cb_watch_run() {
   freed="$(cb_run_auto)"
   after="$(free_space_kb "$BASE_DIR")"
   cb_history_append "auto" "$freed" "$before" "$after"
-  ui_notify "🧹 Cleanbuddy" "Frühjahrsputz: $(format_kb "$freed") frei gemacht, jetzt ${free_gb} GB frei."
+  local free_after_gb; free_after_gb="$(free_space_gb "$BASE_DIR")"   # POST-cleanup value
+  ui_notify "🧹 Cleanbuddy" "Frühjahrsputz: $(format_kb "$freed") frei gemacht, jetzt ${free_after_gb} GB frei."
 }
 ```
 
@@ -1282,14 +1529,25 @@ Expected: PASS.
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+(( ${BASH_VERSINFO[0]:-0} >= 4 )) || { echo "Cleanbuddy braucht bash >= 4 (brew install bash)"; exit 1; }
+# Resolve symlinks so the installed ~/.local/bin/cleanbuddy symlink still locates lib/.
+_SRC="${BASH_SOURCE[0]}"
+while [[ -L "$_SRC" ]]; do
+  _D="$(cd -P "$(dirname "$_SRC")" && pwd)"; _SRC="$(readlink "$_SRC")"
+  [[ "$_SRC" != /* ]] && _SRC="$_D/$_SRC"
+done
+ROOT="$(cd -P "$(dirname "$_SRC")" && pwd)"
 source "$ROOT/lib/measure.sh"; source "$ROOT/lib/safety.sh"; source "$ROOT/lib/report.sh"
 source "$ROOT/lib/ui.sh"; source "$ROOT/config.sh"
 source "$ROOT/lib/cleaners/developer.sh"; source "$ROOT/lib/cleaners/pnpm.sh"
 source "$ROOT/lib/cleaners/caches.sh"; source "$ROOT/lib/cleaners/docker.sh"
 source "$ROOT/lib/core.sh"; source "$ROOT/lib/watch.sh"
 cb_load_config; cb_build_registry
-with_lock "$CB_LOCK_FILE" cb_watch_run
+# Treat a busy lock (75) as a clean skip; propagate any REAL failure so it lands
+# in the launchd StandardErrorPath log instead of being silently swallowed.
+rc=0; with_lock "$CB_LOCK_FILE" cb_watch_run || rc=$?
+[[ "$rc" -eq 75 ]] && exit 0
+exit "$rc"
 ```
 
 - [ ] **Step 6: Smoke-test (forced run via low threshold, dry notify)**
@@ -1315,8 +1573,9 @@ git commit -m "Add threshold-gated watcher"
 
 **Interfaces:**
 - Produces:
-  - `cb_render_plist <label> <watch_script> <hour>` → prints a valid LaunchAgent plist XML to stdout.
-  - `install.sh` (no args) → symlinks `cleanbuddy` + `cleanbuddy-watch` into `~/.local/bin`, writes the plist to `~/Library/LaunchAgents/com.codevena.cleanbuddy.watch.plist`, `launchctl unload` (ignore error) then `launchctl load` it, and warns if `~/.local/bin` is not on PATH.
+  - `cb_render_plist <label> <bash_path> <watch_script> <hour>` → prints a valid LaunchAgent plist XML to stdout (interpreter = the passed bash path, never `/bin/bash`).
+  - `_resolve_bash` → prints the path of a bash ≥ 4 (prefers `/opt/homebrew/bin/bash`, then `/usr/local/bin/bash`, then `command -v bash`), or returns non-zero if none qualifies.
+  - `install.sh` (no args) → symlinks `cleanbuddy` + `cleanbuddy-watch` into `~/.local/bin`, renders the plist with `_resolve_bash` (errors out if no bash ≥ 4) to `~/Library/LaunchAgents/com.codevena.cleanbuddy.watch.plist`, `chmod 644` it, `launchctl unload -w` (ignore error) then `launchctl load -w`, and warns if `~/.local/bin` is not on PATH.
   - `install.sh --uninstall` → `launchctl unload`, removes the plist and symlinks (leaves config/history).
   - `install.sh --print-plist` → prints the rendered plist (used by the test; no side effects).
 
@@ -1330,11 +1589,15 @@ source "$DIR/helpers.sh"
 ROOT="$(cd "$DIR/.." && pwd)"
 source "$ROOT/install.sh" --source-only   # defines functions, runs nothing
 
-plist="$(cb_render_plist com.codevena.cleanbuddy.watch /tmp/cleanbuddy-watch.sh 13)"
+plist="$(cb_render_plist com.codevena.cleanbuddy.watch /opt/homebrew/bin/bash /tmp/cleanbuddy-watch.sh 13)"
 assert_contains "$plist" "com.codevena.cleanbuddy.watch" "label present"
 assert_contains "$plist" "<integer>13</integer>" "hour present"
 assert_contains "$plist" "StartCalendarInterval" "scheduled"
 assert_contains "$plist" "/tmp/cleanbuddy-watch.sh" "program path present"
+assert_contains "$plist" "/opt/homebrew/bin/bash" "uses homebrew bash interpreter"
+assert_fail grep -q "<string>/bin/bash</string>" <<< "$plist"   # never the 3.2 system bash
+assert_contains "$plist" "EnvironmentVariables" "sets PATH for launchd"
+assert_contains "$plist" "/opt/homebrew/bin:" "PATH includes Homebrew (finds docker/pnpm/jq)"
 cb_test_summary
 ```
 
@@ -1348,12 +1611,29 @@ Expected: FAIL (`install.sh` missing).
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve symlinks so the installed ~/.local/bin/cleanbuddy symlink still locates lib/.
+_SRC="${BASH_SOURCE[0]}"
+while [[ -L "$_SRC" ]]; do
+  _D="$(cd -P "$(dirname "$_SRC")" && pwd)"; _SRC="$(readlink "$_SRC")"
+  [[ "$_SRC" != /* ]] && _SRC="$_D/$_SRC"
+done
+ROOT="$(cd -P "$(dirname "$_SRC")" && pwd)"
 LABEL="com.codevena.cleanbuddy.watch"
 BIN_DIR="$HOME/.local/bin"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
-cb_render_plist() { # label watch_script hour
+# Pick a bash >= 4 explicitly. `command -v bash` alone can resolve to /bin/bash
+# (3.2) depending on the caller's PATH, which would fail the entrypoint guard.
+_resolve_bash() {
+  local b
+  for b in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash 2>/dev/null)"; do
+    [[ -x "$b" ]] || continue
+    if "$b" -c '(( ${BASH_VERSINFO[0]:-0} >= 4 ))' 2>/dev/null; then echo "$b"; return 0; fi
+  done
+  return 1
+}
+
+cb_render_plist() { # label bash_path watch_script hour
   cat <<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1361,9 +1641,11 @@ cb_render_plist() { # label watch_script hour
 <dict>
   <key>Label</key><string>$1</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/bash</string><string>$2</string></array>
+  <array><string>$2</string><string>$3</string></array>
   <key>StartCalendarInterval</key>
-  <dict><key>Hour</key><integer>$3</integer><key>Minute</key><integer>0</integer></dict>
+  <dict><key>Hour</key><integer>$4</integer><key>Minute</key><integer>0</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:$HOME/Library/pnpm:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>StandardOutPath</key><string>$HOME/.config/cleanbuddy/watch.out.log</string>
   <key>StandardErrorPath</key><string>$HOME/.config/cleanbuddy/watch.err.log</string>
 </dict>
@@ -1373,25 +1655,29 @@ XML
 
 cb_install() {
   source "$ROOT/config.sh"; cb_load_config
+  local bash_bin
+  bash_bin="$(_resolve_bash)" || { echo "Kein bash >= 4 gefunden — bitte 'brew install bash'."; exit 1; }
   mkdir -p "$BIN_DIR" "$(dirname "$PLIST")"
+  chmod +x "$ROOT/cleanbuddy.sh" "$ROOT/cleanbuddy-watch.sh"   # symlinks need the targets executable
   ln -sf "$ROOT/cleanbuddy.sh" "$BIN_DIR/cleanbuddy"
   ln -sf "$ROOT/cleanbuddy-watch.sh" "$BIN_DIR/cleanbuddy-watch"
-  cb_render_plist "$LABEL" "$ROOT/cleanbuddy-watch.sh" "$WATCH_HOUR" > "$PLIST"
-  launchctl unload "$PLIST" 2>/dev/null || true
-  launchctl load "$PLIST"
-  echo "Installiert. Wächter läuft täglich um ${WATCH_HOUR}:00 Uhr."
+  cb_render_plist "$LABEL" "$bash_bin" "$ROOT/cleanbuddy-watch.sh" "$WATCH_HOUR" > "$PLIST"
+  chmod 644 "$PLIST"                                # launchd refuses group/world-writable plists
+  launchctl unload -w "$PLIST" 2>/dev/null || true
+  launchctl load -w "$PLIST"
+  echo "Installiert. Wächter läuft täglich um ${WATCH_HOUR}:00 Uhr (Interpreter: $bash_bin)."
   case ":$PATH:" in *":$BIN_DIR:"*) : ;; *) echo "Hinweis: $BIN_DIR ist nicht im PATH — füge es in ~/.zshrc hinzu." ;; esac
 }
 
 cb_uninstall() {
-  launchctl unload "$PLIST" 2>/dev/null || true
+  launchctl unload -w "$PLIST" 2>/dev/null || true
   rm -f "$PLIST" "$BIN_DIR/cleanbuddy" "$BIN_DIR/cleanbuddy-watch"
   echo "Deinstalliert (Config/History bleiben erhalten)."
 }
 
 case "${1:-}" in
   --source-only) : ;;                 # tests source the file without side effects
-  --print-plist) source "$ROOT/config.sh"; cb_load_config; cb_render_plist "$LABEL" "$ROOT/cleanbuddy-watch.sh" "$WATCH_HOUR" ;;
+  --print-plist) source "$ROOT/config.sh"; cb_load_config; cb_render_plist "$LABEL" "$(_resolve_bash || command -v bash)" "$ROOT/cleanbuddy-watch.sh" "$WATCH_HOUR" ;;
   --uninstall) cb_uninstall ;;
   "") cb_install ;;
   *) echo "Usage: install.sh [--uninstall|--print-plist]"; exit 1 ;;
@@ -1498,3 +1784,76 @@ git commit -m "Add README and retire legacy cleanup.sh"
 **2. Placeholder scan:** No TBD/TODO/"handle edge cases"; every code step carries real code. ✓
 
 **3. Type consistency:** Candidate format `kb\tpath\tlabel\tflags` used identically across cleaners, report, core. Cleaner contract `<name>_scan`/`<name>_clean` + `<NAME>_TITLE`/`<NAME>_AUTO` consistent. `cb_*` orchestration names consistent between core/watch/install. `free_space_kb`/`free_space_gb`/`format_kb`/`dir_size_kb`/`safe_rm`/`with_lock` referenced with the signatures defined in Tasks 1–2. ✓
+
+## Plan-Gate Round 1 (Gemini via `agy`) — findings addressed
+
+- **[CRITICAL] bash 3.2 / `declare -A` + `/bin/bash` plist** → removed the only associative array (`cb_run_auto` rewritten with parallel arrays); entrypoints guard `BASH_VERSINFO≥4`; plist renders the `command -v bash` interpreter (Homebrew 5.x), never `/bin/bash`. Verified: `/bin/bash`=3.2.57, `env bash`=5.3.12. (Global Constraints, Tasks 10, 11, 12)
+- **[CRITICAL] `safe_rm` trailing-slash bypass** → trailing slashes stripped from path and roots before equality check. (Task 2)
+- **[CRITICAL] inactive detection misses uncommitted work** → now `max(commit_ct, newest source mtime)`; inactive only if all signals old. New test: old commit + fresh file → active. (Task 5)
+- **[CRITICAL] `docker_clean` ignored unit** → parses number AND unit (K/M/G/T) → KB. (Task 8)
+- **[CRITICAL] `with_lock` RETURN-trap release** → rewritten: explicit release after run + stale-lock (dead-PID) recovery; returns the command's exit code. (Task 2)
+- **[CRITICAL] `run_with_timeout` masked exit codes / leaked sleep** → returns real exit code, 124 only on real timeout, kills the sleeper via `pkill -P`. New test: fast failure keeps exit 1. (Task 8)
+- **[WARN] menu omitted spec items / uninstall** → full menu (Auswählen/Docker/Verlauf/Einstellungen) + `cleanbuddy uninstall`. (Task 10)
+- **[WARN] paths with spaces/newlines** → `find -print0` + `read -r -d ''`; newline-containing paths skipped. (Global Constraints, Task 5)
+- **[WARN] `safe_rm` symlink escape** → symlinks refused outright. (Task 2)
+- **[WARN] jq aborts on non-matching `Reclaimable`** → `capture(...)?` + `select`/`// 0`. (Task 8)
+- **[WARN] weak lock test** → test now verifies a held lock blocks and a stale lock is recovered. (Task 2)
+- **[WARN] `bar` used `seq`** → pure-bash loop. (Task 4)
+- **[WARN] config sourcing = code execution** → refuse to source a group/world-writable config. (Task 3)
+- **[INFO] launchctl load/unload, plist perms** → added `-w` and `chmod 644`. (Task 12)
+
+## Plan-Gate Round 2 (Gemini via `agy`) — findings addressed
+
+- **[CRITICAL] `safe_rm` parent-symlink escape** → resolves the whole path via `cd … && pwd -P` and re-checks against resolved roots; new parent-symlink test. (Task 2)
+- **[CRITICAL] `run_with_timeout` killer `wait` aborts under `set -e`** → all killer `kill`/`wait` are `|| true`-guarded; new `set -e` no-crash test. (Task 8)
+- **[CRITICAL] tests not under `set -e` masked the crash** → added a `( set -e; … )` regression test for run_with_timeout. (Task 8)
+- **[CRITICAL] plist lacks PATH → launchd can't find docker/pnpm** → plist now sets `EnvironmentVariables → PATH` (Homebrew + pnpm + system); test asserts it. (Task 12)
+- **[CRITICAL] manual mode skipped the lock** → manual destructive commands run through `_run_locked` (with_lock on `CB_LOCK_FILE`); same lock as the watcher. (Task 10)
+- **[WARN] watcher notified with pre-cleanup free space** → recomputes free GB after cleanup. (Task 11)
+- **[WARN] `with_lock` deadlock on crash before pid write** → empty/missing pidfile now treated as stale; new crash-lock test. (Task 2)
+- **[WARN] node_modules directly under BASE_DIR ran activity check on the whole tree** → orphan node_modules detected and marked auto without the whole-tree scan. (Task 5)
+- **[INFO] menu showed raw timestamp** → `cb_history_last_human` shows `vor N Tagen, X frei gemacht`. (Tasks 3, 10)
+- **[INFO] config sourced without ownership check** → added `[[ -O ]]` owner check before sourcing. (Task 3)
+- **[INFO] paths with literal TAB** → skipped in all scanners. (Tasks 5, 7)
+
+## Plan-Gate Round 3 (Gemini via `agy`) — findings addressed
+
+- **[CRITICAL] `with_lock` empty-pid recovery introduced a TOCTOU race** → empty pidfile is only stale once the lock is older than `STALE_SECS` (1h); a young empty lock blocks. New tests for old-empty (recover) and young-empty (block). (Task 2)
+- **[CRITICAL] `safe_rm` refused deleting a path == an allowed root → Xcode DerivedData uncleanable** → Xcode allow-root is now the PARENT (`…/Developer/Xcode`), so DerivedData is a deletable child. (Task 3)
+- **[WARN] Frühjahrsputz lacked dry-run preview / progress** → `cmd_spring_clean` shows a preview + estimated gain before confirm; `cb_run_auto` prints per-category progress. Spec reworded (in-process cleaners → progress lines, not `gum spin`). (Tasks 3-spec, 10)
+- **[WARN] brew cleanup promised but unimplemented** → dropped from scope (YAGNI); removed from spec and Task 7 note. (spec, Task 7)
+- **[WARN] `run_with_timeout` killed subshell before its child sleep → orphan** → `pkill -P` the child FIRST, then kill the subshell. (Task 8)
+- **[WARN] docker size regex missed lowercase `kB`** → unit class now `[KMGTkmgt]`, normalized via `tr`; jq capture includes `k`. (Task 8)
+- **[WARN] `find` didn't prune node_modules/.git → scanned inside every package** → `-prune` on `.git`/`node_modules`; large speedup. (Task 5)
+- **[WARN] `command -v bash` could resolve to /bin/bash (3.2)** → `_resolve_bash` prefers `/opt/homebrew/bin/bash`, verifies `BASH_VERSINFO≥4`, errors otherwise. (Task 12)
+- **[WARN] `free_space_gb` arithmetic error on empty df** → numeric guard; `free_space_kb`/`dir_size_kb` always emit a number and exit 0 (du/df perm-denied tolerated under `set -e`). (Task 1)
+- **[INFO] weak docker freed assertion** → test now asserts `1.5GB → 1572864 KB`. (Task 8)
+- **[INFO/REJECTED] "format_kb prints 1024M for 1048576"** → REJECTED: the code uses `-ge` (not `-gt`); verified `format_kb 1048576 = 1.0G` under the `LC_NUMERIC=C` that measure.sh exports. The reviewer misread the operator. (Task 1)
+
+## Plan-Gate Round 4 (Gemini via `agy`) — findings addressed
+
+- **[CRITICAL/REJECTED] "`${!var:-default}` is invalid Bash / bad substitution"** → REJECTED: verified valid in BOTH bash 5.3 and 3.2 (`${!auto_var:-no}` returns the indirect value or the default). The reviewer is mistaken; no change. (Task 10)
+- **[WARN] trailing slash on BASE_DIR breaks the orphan check** → `cb_load_config` now strips trailing slashes from BASE_DIR. (Task 3)
+- **[WARN] `_run_locked` mislabels a command failure as "busy"** → `with_lock` returns a distinct `75` on lock-acquire failure; `_run_locked` only prints "busy" for `75`. (Tasks 2, 10)
+- **[INFO] install didn't ensure entrypoints executable** → `cb_install` runs `chmod +x` on both entrypoints before symlinking. (Task 12)
+
+## Plan-Gate Round 5 (Gemini via `agy`) — findings addressed
+
+- **[CRITICAL] `ROOT` didn't resolve symlinks → installed `~/.local/bin/cleanbuddy` symlink couldn't find `lib/`** → both entrypoints now resolve `BASH_SOURCE` through symlinks (BSD `readlink` loop) before computing `ROOT`. Verified the idiom on macOS (direct + via-symlink both locate `lib/`). (Tasks 10, 11)
+- **[WARN] watcher `|| true` swallowed real errors** → now captures rc: busy (75) → clean `exit 0`; any other non-zero propagates to the launchd error log. (Task 11)
+- **[INFO/REJECTED] "tests should use `set -e`"** → REJECTED: a test harness deliberately runs expected-failure commands (`assert_fail`); blanket `set -e` would abort on the first asserted failure. The specific `set -e` regression (run_with_timeout) is already covered by a scoped `( set -e; … )` subshell test. (Task 8)
+
+## Plan-Gate Round 6 (Gemini via `agy`) — findings addressed
+
+- **[CRITICAL] `developer_project_inactive` file-mtime pipeline could fail under `set -e`** → `head -1` closes the pipe early (SIGPIPE upstream) and BSD `xargs` runs `stat` once with no input; both make the pipeline non-zero under pipefail. Added `|| true` + a numeric guard. (Task 5)
+- **[WARN] `tests/test_safety.sh` `rmdir` failed on a lock dir containing a pidfile** → use `rm -rf`. (Task 2)
+- **[WARN] `docker_reclaimable_kb` jq didn't handle TB** → added `T/t` to the capture and conversion (parity with `docker_clean`). (Task 8)
+- **[WARN] `docker.sh` used `bc` without `LC_NUMERIC=C`** → exported at the top of the file (Global-Constraints compliance). (Task 8)
+
+## Plan-Gate Round 7 (Gemini via `agy`) — findings addressed
+
+- **[CRITICAL ×2 / verified-false but reworked] "`${!var:-default}` is a bad substitution"** → The construct is valid in bash 3.2 and 5.x (re-verified). The reviewer repeated this false claim, so to remove the sticking point the code was rewritten to the unambiguous, `set -u`-safe two-step form: `val=no; [[ -v "$var" ]] && val="${!var}"` (in `cb_auto_candidates`, `cb_run_auto`, and `_title_of`). Same behavior, no combined `${!…:-…}`. Verified under `set -euo pipefail` that an unset `*_AUTO` does not crash. (Tasks 10)
+
+## Plan-Gate Round 8 (Gemini via `agy`) — **VERDICT: PASS** ✅
+
+Zero CRITICAL, zero WARN. One advisory INFO (test_config.sh umask sensitivity) — fixed by `chmod 600` on the test's config fixture for determinism. The plan-gate is satisfied; implementation may begin.

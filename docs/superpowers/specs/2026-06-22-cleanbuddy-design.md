@@ -15,7 +15,7 @@ scheinbare `ls`-Größe):
 | `Docker.raw` (sparse, scheinbar 460 GB) | **62 GB** | guarded — nie Volumes |
 | `~/Library/pnpm/store` | 16 GB | risikolos (prune) |
 | `~/Developer` (`.next` + `node_modules`) | 38 GB | risikolos (regeneriert) |
-| System-Caches (playwright, trivy, Xcode DerivedData, brew) | ~mehrere GB | risikolos |
+| System-Caches (playwright, trivy, Xcode DerivedData) | ~mehrere GB | risikolos |
 
 Es existiert bereits `~/Developer/cleanup.sh` mit solider Scan-/Balken-/Top-N-Logik
 für `.next` + `node_modules`. Cleanbuddy **ersetzt** dieses Skript und übernimmt
@@ -55,7 +55,7 @@ Kleine, klar abgegrenzte Module mit einheitlicher Cleaner-Schnittstelle.
 │   └── cleaners/
 │       ├── developer.sh   # .next + node_modules (+ aktiv/inaktiv-Erkennung)
 │       ├── pnpm.sh        # pnpm store prune
-│       ├── caches.sh      # playwright/trivy/Xcode-DerivedData/brew
+│       ├── caches.sh      # playwright/trivy/Xcode-DerivedData
 │       └── docker.sh      # docker prune (nur manuell, mehrfach abgesichert)
 ├── tests/                 # bats (falls vorhanden) oder schlankes Harness + Stubs
 ├── docs/superpowers/specs/
@@ -90,7 +90,8 @@ Hauptmenü (gum):
 3. gum-Checkboxen (`gum choose --no-limit`): sichere Kategorien vorausgewählt,
    Docker und aktive node_modules **nicht** vorausgewählt.
 4. Vorschau (Dry-Run): exakt was gelöscht wird + geschätzter Gewinn.
-5. `gum confirm` → Ausführung mit `gum spin` pro Kategorie.
+5. `gum confirm` → Ausführung mit Fortschrittsanzeige pro Kategorie (`· <Kategorie> …`;
+   die Cleaner sind In-Process-Bash-Funktionen, daher kein `gum spin` als Subprozess).
 6. Ergebnis-Zusammenfassung („X GB frei gemacht, frei: 13 GB → 22 GB") +
    Eintrag in `history.log`.
 
@@ -108,14 +109,22 @@ Hauptmenü (gum):
 ## 5. „Inaktives Projekt" erkennen
 
 Projekt = Top-Level-Ordner unter `BASE_DIR` (`~/Developer`).
-**Inaktiv** = letzte Änderung älter als `INACTIVE_DAYS` (Default 30):
+**Inaktiv** = die jüngste Aktivität älter als `INACTIVE_DAYS` (Default 30). Um
+nicht versehentlich node_modules eines Projekts zu löschen, an dem gerade
+(uncommitted) gearbeitet wird, wird die Aktivität aus **mehreren Signalen**
+gebildet und das **Maximum** genommen — inaktiv nur, wenn *alle* Signale alt sind:
 
-- Git-Repo → letzter Commit-Zeitpunkt: `git -C <proj> log -1 --format=%ct`.
-- Kein Repo → mtime der zuletzt geänderten Quelldatei (find, mit
-  `-path node_modules -prune` etc. ausgenommen `node_modules`, `.next`, `.git`).
+- Git-Commit-Zeit (falls Repo): `git -C <proj> log -1 --format=%ct` (0 bei keinem Commit).
+- mtime der zuletzt geänderten Quelldatei (find, ausgenommen `node_modules`,
+  `.next`, `.git`) — fängt uncommittete Arbeit und Nicht-Git-Projekte ab.
+- `last = max(commit_ct, file_mtime)`; inaktiv gdw. `last < jetzt − INACTIVE_DAYS`.
 
 Aktive Projekte: node_modules werden **nie** automatisch gelöscht; in der TUI
 sichtbar, mit `(aktiv)`-Markierung und nicht vorausgewählt.
+
+**Laufzeit:** Das Tool läuft unter Homebrew-bash (`/opt/homebrew/bin/bash`, ≥ 4).
+Das macOS-Standard-`/bin/bash` ist 3.2 (kein `declare -A`) — der launchd-Plist
+ruft daher den per `command -v bash` aufgelösten Homebrew-bash auf, nie `/bin/bash`.
 
 ## 6. Sicherheit (hart eingebaut)
 
