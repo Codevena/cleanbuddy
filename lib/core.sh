@@ -41,7 +41,7 @@ cb_auto_scan() { # -> name<TAB>kb<TAB>path<TAB>label<TAB>flags  (only AUTO=yes c
     [[ "$auto_val" == yes ]] || continue
     while IFS= read -r line; do
       [[ -n "$line" ]] && printf '%s\t%s\n' "$name" "$line"
-    done < <("${name}_scan")
+    done < <("${name}_scan" auto)   # auto mode: cleaners may skip work on never-auto items
   done
   return 0
 }

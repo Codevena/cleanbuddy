@@ -67,6 +67,17 @@ freshgit_nm_line="$(printf '%s\n' "$scan" | grep "$BASE_DIR/freshgit/node_module
 assert_contains "$freshgit_nm_line" "manual" "freshgit nm is manual"
 assert_fail grep -q "auto" <<< "$freshgit_nm_line"   # never auto for a fresh-init project
 
+# `developer_scan auto` must SKIP the active project's node_modules entirely
+# (active -> manual -> never in the auto set -> no du, not emitted at all),
+# while still listing inactive/orphan auto candidates.
+scan_auto="$(developer_scan auto)"
+assert_fail grep -q "$BASE_DIR/active/node_modules" <<< "$scan_auto"   # active nm skipped in auto mode
+assert_fail grep -q "$BASE_DIR/freshgit/node_modules" <<< "$scan_auto" # fresh-init nm skipped in auto mode
+assert_contains "$scan_auto" "$BASE_DIR/old/node_modules" "inactive nm still listed in auto mode"
+assert_contains "$scan_auto" "$BASE_DIR/active/.next" ".next still listed in auto mode"
+# full mode (no arg) still emits the active nm as manual (aktiv):
+assert_contains "$active_nm_line" "(aktiv)" "full mode emits active nm with (aktiv) tag"
+
 # clean only the .next, verify it's gone and node_modules survives
 developer_clean "$BASE_DIR/active/.next" >/dev/null
 assert_fail test -d "$BASE_DIR/active/.next"
