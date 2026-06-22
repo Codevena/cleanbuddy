@@ -240,27 +240,33 @@ cmd_settings() {
 }
 
 main_menu() {
-  ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
-  [[ -n "$(cb_history_last)" ]] && printf 'Last clean: %s\n' "$(cb_history_last_human)"
+  # Loop: after each action, return to a freshly-drawn menu until the user quits.
   local choice
-  if ui_have_gum; then
-    # `|| true`: gum choose returns 130 on Esc; treat as "Quit" via the empty default.
-    choice="$(gum choose \
-      "Spring Clean — everything safe" "Select…" "Scan only" \
-      "Docker…" "History" "Settings" "Quit")" || true
-  else
-    echo "1) Spring Clean 2) Select 3) Scan 4) Docker 5) History 6) Settings 7) Quit"
-    read -r choice
-  fi
-  case "$choice" in
-    "Spring Clean"*|1) _run_locked cmd_spring_clean ;;   # destructive -> locked
-    "Select"*|2)       _run_locked cmd_select ;;         # destructive -> locked
-    "Scan only"|3)     cmd_scan ;;                        # read-only
-    "Docker"*|4)       _run_locked cmd_docker ;;         # destructive -> locked
-    "History"|5)       cmd_history ;;                     # read-only
-    "Settings"|6)      cmd_settings ;;                    # read-only
-    *)                 echo "Bye 🧹" ;;
-  esac
+  while true; do
+    ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
+    [[ -n "$(cb_history_last)" ]] && printf 'Last clean: %s\n' "$(cb_history_last_human)"
+    if ui_have_gum; then
+      # `|| true`: gum choose returns 130 on Esc; treated as "Quit" via the empty default.
+      choice="$(gum choose \
+        "Spring Clean — everything safe" "Select…" "Scan only" \
+        "Docker…" "History" "Settings" "Quit")" || true
+    else
+      echo "1) Spring Clean 2) Select 3) Scan 4) Docker 5) History 6) Settings 7) Quit"
+      read -r choice || true   # EOF -> empty choice -> Quit (don't trip set -e in the loop)
+    fi
+    case "$choice" in
+      "Spring Clean"*|1) _run_locked cmd_spring_clean ;;   # destructive -> locked
+      "Select"*|2)       _run_locked cmd_select ;;         # destructive -> locked
+      "Scan only"|3)     cmd_scan ;;                        # read-only
+      "Docker"*|4)       _run_locked cmd_docker ;;         # destructive -> locked
+      "History"|5)       cmd_history ;;                     # read-only
+      "Settings"|6)      cmd_settings; continue ;;          # has its own loop -> straight back, no pause
+      *)                 echo "Bye 🧹"; return 0 ;;         # Quit / Esc / unknown -> leave
+    esac
+    # Pause so the result stays readable, then loop back to a fresh menu.
+    printf '\n'
+    read -r -p "↵ Press Enter to return to the menu… " || true
+  done
 }
 
 
