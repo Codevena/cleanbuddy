@@ -55,6 +55,22 @@ cb_load_config() {
   )
 }
 
+cb_save_config() {
+  # Write all known keys to $CB_CONFIG_FILE and set mode 600.
+  mkdir -p "$CB_CONFIG_DIR"
+  cat > "$CB_CONFIG_FILE" <<EOF
+THRESHOLD_GB=${THRESHOLD_GB}
+INACTIVE_DAYS=${INACTIVE_DAYS}
+BASE_DIR=${BASE_DIR}
+WATCH_HOUR=${WATCH_HOUR}
+ENABLE_DEVELOPER=${ENABLE_DEVELOPER}
+ENABLE_PNPM=${ENABLE_PNPM}
+ENABLE_CACHES=${ENABLE_CACHES}
+ENABLE_DOCKER=${ENABLE_DOCKER}
+EOF
+  chmod 600 "$CB_CONFIG_FILE"
+}
+
 cb_history_append() { # mode freed_kb before_kb after_kb
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$1" "$2" "$3" "$4" >> "$CB_HISTORY_FILE"
 }

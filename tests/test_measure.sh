@@ -35,4 +35,10 @@ pdu_empty="$(printf '' | parallel_du_kb)"
 assert_eq "$pdu_empty" "" "parallel_du_kb empty stdin -> no output"
 assert_success /opt/homebrew/bin/bash -c 'source "'"$DIR/../lib/measure.sh"'" && printf "" | parallel_du_kb' "parallel_du_kb empty stdin exit 0"
 rm -rf "$pdu_dir1" "$pdu_dir2"
+
+# disk_used_pct: must return an integer 0-100 for /
+dup_val="$(disk_used_pct /)"
+assert_success test "$dup_val" -ge 0
+assert_success test "$dup_val" -le 100
+
 cb_test_summary

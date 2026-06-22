@@ -59,12 +59,13 @@ cmd_scan() {
   done
 }
 
-cmd_spring_clean() { # all AUTO-eligible: spinner scan -> preview -> confirm -> live per-item progress -> summary card
+cmd_spring_clean() { # all AUTO-eligible: live counter scan -> preview -> confirm -> live per-item progress -> summary card
   local before after freed=0 preview est name kb path label flags itemfreed=0
   before="$(free_space_kb "$BASE_DIR")"
   ui_header "$(free_space_gb "$BASE_DIR")" "$THRESHOLD_GB"
-  # slow scan wrapped in a spinner; re-invoke self so gum spin can wrap a subprocess. Keep the cleaner name field.
-  preview="$(ui_spin "🔍 Scanne $BASE_DIR …" "$ROOT/cleanbuddy.sh" --_scan-auto)"
+  # Use progress variant so the user sees a live counter on stderr while stdout carries candidates.
+  preview="$("$ROOT/cleanbuddy.sh" --_scan-auto-progress 2>/dev/null)"
+  printf '\n' >&2   # finish the \r counter line
   if [[ -z "$preview" ]]; then echo "Nichts Sicheres zu putzen 🎉"; return 0; fi
   printf '%s\n' "$preview" | awk -F'\t' '{print $2"\t"$3"\t"$4"\t"$5}' | render_candidates "Vorschau — wird geputzt" 15
   est="$(printf '%s\n' "$preview" | awk -F'\t' '{s+=$2} END{print s+0}')"
@@ -116,21 +117,109 @@ cmd_docker() { # guarded: never auto, extra red confirm, no --volumes
   echo "Hinweis: Docker.raw schrumpft erst über Docker Desktop → Settings → Troubleshoot → Purge."
 }
 
+_history_relative_time() { # ISO-timestamp -> relative string
+  local ts="$1" when now days hours
+  when="$(date -j -f '%Y-%m-%dT%H:%M:%S' "$ts" +%s 2>/dev/null || echo 0)"
+  now="$(date +%s)"
+  if [[ "$when" -eq 0 ]]; then printf '%s' "$ts"; return 0; fi
+  days=$(( (now - when) / 86400 ))
+  hours=$(( (now - when) / 3600 ))
+  if   [[ "$days" -ge 2 ]];  then printf 'vor %d Tagen' "$days"
+  elif [[ "$days" -eq 1 ]];  then printf 'gestern'
+  elif [[ "$hours" -ge 1 ]]; then printf 'vor %d Std.' "$hours"
+  else                             printf 'gerade eben'
+  fi
+}
+
 cmd_history() {
   [[ -f "$CB_HISTORY_FILE" ]] || { echo "Noch kein Verlauf."; return 0; }
-  echo "Zeit                 Modus  Frei gemacht"
-  awk -F'\t' '{printf "%s  %-5s  %s KB\n",$1,$2,$3}' "$CB_HISTORY_FILE" | tail -20
+  local lines
+  lines="$(tail -15 "$CB_HISTORY_FILE" | awk 'NF>0' | tac)"
+  local out=''
+  while IFS=$'\t' read -r ts mode freed_kb before_kb after_kb; do
+    local icon rel freed_h before_h after_h
+    case "$mode" in
+      auto)   icon='🤖' ;;
+      manual) icon='🧹' ;;
+      skip)   icon='💤' ;;
+      *)      icon='❓' ;;
+    esac
+    rel="$(_history_relative_time "$ts")"
+    freed_h="$(format_kb "${freed_kb:-0}")"
+    before_h="$(format_kb "${before_kb:-0}")"
+    after_h="$(format_kb "${after_kb:-0}")"
+    out+="$(printf '%s %-16s  %-8s  (%s → %s)\n' "$icon" "$rel" "$freed_h" "$before_h" "$after_h")"$'\n'
+  done <<< "$lines"
+  if ui_have_gum; then
+    gum style --border rounded --padding "0 1" --foreground 250 "$out"
+  else
+    printf '%s' "$out"
+  fi
 }
 
 cmd_auto() { cb_run_auto >/dev/null; }   # CLI --auto: run the auto set, discard the KB total
 
-cmd_settings() {
+_settings_dump() {
   echo "Config: $CB_CONFIG_FILE"
   printf 'THRESHOLD_GB=%s  INACTIVE_DAYS=%s  WATCH_HOUR=%s\n' "$THRESHOLD_GB" "$INACTIVE_DAYS" "$WATCH_HOUR"
   printf 'BASE_DIR=%s\n' "$BASE_DIR"
   printf 'ENABLE: developer=%s pnpm=%s caches=%s docker=%s\n' \
     "$ENABLE_DEVELOPER" "$ENABLE_PNPM" "$ENABLE_CACHES" "$ENABLE_DOCKER"
-  echo "(Werte in $CB_CONFIG_FILE bearbeiten.)"
+}
+
+_settings_toggle() { # varname
+  local v="$1"
+  if [[ "${!v}" == "true" ]]; then printf -v "$v" '%s' "false"
+  else                              printf -v "$v" '%s' "true"; fi
+}
+
+_settings_edit_numeric() { # varname label
+  local v="$1" lbl="$2" cur new
+  cur="${!v}"
+  new="$(gum input --prompt "$lbl: " --value "$cur")"
+  if [[ "$new" =~ ^[0-9]+$ ]]; then
+    printf -v "$v" '%s' "$new"
+    return 0
+  else
+    printf 'Ungültig: "%s" ist keine nicht-negative Ganzzahl.\n' "$new" >&2
+    return 1
+  fi
+}
+
+cmd_settings() {
+  if ! ui_have_gum; then
+    _settings_dump
+    echo "(Werte in $CB_CONFIG_FILE bearbeiten.)"
+    return 0
+  fi
+  while true; do
+    _settings_dump
+    local choice
+    choice="$(gum choose \
+      "THRESHOLD_GB (${THRESHOLD_GB})" \
+      "INACTIVE_DAYS (${INACTIVE_DAYS})" \
+      "WATCH_HOUR (${WATCH_HOUR})" \
+      "ENABLE_DEVELOPER (${ENABLE_DEVELOPER})" \
+      "ENABLE_PNPM (${ENABLE_PNPM})" \
+      "ENABLE_CACHES (${ENABLE_CACHES})" \
+      "ENABLE_DOCKER (${ENABLE_DOCKER})" \
+      "Zurück")"
+    case "$choice" in
+      THRESHOLD_GB*)    _settings_edit_numeric THRESHOLD_GB   "THRESHOLD_GB"   && cb_save_config && cb_load_config ;;
+      INACTIVE_DAYS*)   _settings_edit_numeric INACTIVE_DAYS  "INACTIVE_DAYS"  && cb_save_config && cb_load_config ;;
+      WATCH_HOUR*)
+        if _settings_edit_numeric WATCH_HOUR "WATCH_HOUR (0-23)"; then
+          cb_save_config && cb_load_config
+          printf '💡 Hinweis: ./install.sh erneut ausführen, um die neue Uhrzeit für den Wächter zu übernehmen.\n'
+        fi
+        ;;
+      ENABLE_DEVELOPER*) _settings_toggle ENABLE_DEVELOPER; cb_save_config && cb_load_config ;;
+      ENABLE_PNPM*)      _settings_toggle ENABLE_PNPM;      cb_save_config && cb_load_config ;;
+      ENABLE_CACHES*)    _settings_toggle ENABLE_CACHES;    cb_save_config && cb_load_config ;;
+      ENABLE_DOCKER*)    _settings_toggle ENABLE_DOCKER;    cb_save_config && cb_load_config ;;
+      *)                 break ;;
+    esac
+  done
 }
 
 main_menu() {
@@ -156,10 +245,25 @@ main_menu() {
   esac
 }
 
+_scan_auto_with_progress() {
+  # Collect all auto-eligible lines first (fast inner scan); count total projects.
+  local all_lines total_lines i=0 name kb path label flags
+  all_lines="$(cb_auto_scan | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/')"
+  [[ -n "$all_lines" ]] || return 0
+  total_lines="$(printf '%s\n' "$all_lines" | wc -l | tr -d ' ')"
+  while IFS=$'\t' read -r name kb path label flags; do
+    i=$(( i + 1 ))
+    # Live counter to stderr — \r overwrites the same terminal line
+    printf '\r🔍 Scanne … [%d/%d] %-40s' "$i" "$total_lines" "${label:0:40}" >&2
+    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$kb" "$path" "$label" "$flags"
+  done <<< "$all_lines"
+}
+
 case "${1:-}" in
   --scan)              cmd_scan ;;                         # read-only, no lock
   --auto)              _run_locked cmd_auto; echo "auto done" ;;
   --_scan-auto)        cb_auto_scan | awk -F'\t' '$5 ~ /(^|,)auto(,|$)/' ;;
+  --_scan-auto-progress) _scan_auto_with_progress ;;
   uninstall|--uninstall) bash "$ROOT/install.sh" --uninstall ;;
   -h|--help)           echo "Usage: cleanbuddy [--scan|--auto|uninstall|--help]"
                        echo "(keine Args = interaktives Menü)" ;;

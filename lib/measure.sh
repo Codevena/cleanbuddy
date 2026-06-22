@@ -37,3 +37,15 @@ free_space_gb() { # [path] -> integer GB
 parallel_du_kb() { # reads NUL-delimited paths on stdin -> "kb<TAB>path" lines, in parallel, numeric-guarded
   xargs -0 -P 8 -n 1 du -sk 2>/dev/null | awk -F'\t' 'NF>=2 && $1 ~ /^[0-9]+$/ {print}'
 }
+
+disk_used_pct() { # [path] -> integer 0-100 (always numeric, always exit 0)
+  # df -Pk: col3 = Used KB, col4 = Available KB; pct = used / (used + avail) * 100
+  local p="${1:-/}" used avail total pct
+  read -r used avail < <(df -Pk "$p" 2>/dev/null | awk 'NR==2 {print $3, $4}')
+  [[ "$used"  =~ ^[0-9]+$ ]] || used=0
+  [[ "$avail" =~ ^[0-9]+$ ]] || avail=0
+  total=$(( used + avail ))
+  if [[ "$total" -eq 0 ]]; then echo 0; return 0; fi
+  pct=$(( used * 100 / total ))
+  echo "$pct"
+}

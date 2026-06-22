@@ -2,14 +2,42 @@
 # gum-based UI helpers + macOS notification. SOURCE this file.
 ui_have_gum() { command -v gum >/dev/null 2>&1; }
 
+ui_gauge() { # pct width -> bar string (colored, or plain when NO_COLOR)
+  local pct="$1" width="$2"
+  [[ "$pct"   =~ ^[0-9]+$ ]] || pct=0
+  [[ "$width" =~ ^[0-9]+$ ]] || width=10
+  local filled=$(( pct * width / 100 ))
+  [[ "$filled" -gt "$width" ]] && filled="$width"
+  local i bar=''
+  for (( i = 0; i < width; i++ )); do
+    if [[ "$i" -lt "$filled" ]]; then bar+='▓'; else bar+='░'; fi
+  done
+  # Color: GREEN < 70, YELLOW 70–89, RED >= 90
+  if [[ -z "${NO_COLOR:-}" ]]; then
+    local col reset='\033[0m'
+    if   [[ "$pct" -lt 70 ]]; then col='\033[32m'
+    elif [[ "$pct" -lt 90 ]]; then col='\033[33m'
+    else                           col='\033[31m'
+    fi
+    printf '%b%s%b' "$col" "$bar" "$reset"
+  else
+    printf '%s' "$bar"
+  fi
+}
+
 ui_header() { # free_gb threshold_gb
-  local free="$1" thr="$2" color=46 text
+  local free="$1" thr="$2" color=46 text pct gauge
   [[ "$free" -lt "$thr" ]] && color=196
   text="🧹 Cleanbuddy   —   Frei: ${free} GB / Schwelle: ${thr} GB"
+  pct="$(disk_used_pct /)"
+  gauge="$(NO_COLOR="${NO_COLOR:-}" ui_gauge "$pct" 20)"
+  local gauge_line="${pct}% belegt  ${gauge}"
   if ui_have_gum; then
     gum style --border rounded --padding "0 2" --foreground "$color" "$text"
+    printf '  %s\n' "$gauge_line"
   else
     printf '== %s ==\n' "$text"
+    printf '  %s\n' "$gauge_line"
   fi
 }
 

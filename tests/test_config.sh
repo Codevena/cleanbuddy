@@ -27,5 +27,14 @@ assert_contains "$(cb_history_last)" "auto" "history records mode"
 assert_contains "$(cb_history_last)" "1000" "history records freed kb"
 assert_contains "$(cb_history_last_human)" "frei gemacht" "relative history form"
 
+# cb_save_config + cb_load_config round-trip
+THRESHOLD_GB=42
+cb_save_config
+cb_load_config
+assert_eq "$THRESHOLD_GB" "42" "save/load round-trip THRESHOLD_GB=42"
+# Config file must be mode 600
+cfg_mode="$(stat -f '%Lp' "$CB_CONFIG_FILE" 2>/dev/null)"
+assert_eq "$cfg_mode" "600" "config file mode is 600"
+
 rm -rf "$XDG_CONFIG_HOME"
 cb_test_summary
