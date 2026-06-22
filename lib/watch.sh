@@ -16,5 +16,5 @@ cb_watch_run() {
   after="$(free_space_kb "$BASE_DIR")"
   cb_history_append "auto" "$freed" "$before" "$after"
   local free_after_gb; free_after_gb="$(free_space_gb "$BASE_DIR")"   # POST-cleanup value
-  ui_notify "🧹 Cleanbuddy" "Frühjahrsputz: $(format_kb "$freed") frei gemacht, jetzt ${free_after_gb} GB frei."
+  ui_notify "🧹 Cleanbuddy" "Spring clean: freed $(format_kb "$freed"), now ${free_after_gb} GB free."
 }

@@ -34,6 +34,13 @@ free_space_gb() { # [path] -> integer GB
   echo $(( kb / 1048576 ))
 }
 
+disk_total_gb() { # [path] -> integer GB total of the volume (always numeric, always exit 0)
+  local p="${1:-$HOME}" kb
+  kb="$(df -Pk "$p" 2>/dev/null | awk 'NR==2 {print $2}')"
+  [[ "$kb" =~ ^[0-9]+$ ]] || kb=0
+  echo $(( kb / 1048576 ))
+}
+
 parallel_du_kb() { # reads NUL-delimited paths on stdin -> "kb<TAB>path" lines, in parallel, numeric-guarded
   xargs -0 -P 8 -n 1 du -sk 2>/dev/null | awk -F'\t' 'NF>=2 && $1 ~ /^[0-9]+$/ {print}'
 }

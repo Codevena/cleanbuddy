@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cleaner: pnpm store prune. SOURCE this file.
 # shellcheck disable=SC2034  # public-API globals consumed by the main harness
-PNPM_TITLE="pnpm store (verwaiste Pakete)"
+PNPM_TITLE="pnpm store (orphaned packages)"
 PNPM_AUTO="yes"
 
 pnpm_store_path() {

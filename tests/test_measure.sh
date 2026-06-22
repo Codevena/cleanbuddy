@@ -41,4 +41,9 @@ dup_val="$(disk_used_pct /)"
 assert_success test "$dup_val" -ge 0
 assert_success test "$dup_val" -le 100
 
+# disk_total_gb: must return a positive integer for /
+dtg_val="$(disk_total_gb /)"
+assert_success test "$dtg_val" -gt 0
+assert_success test "$dtg_val" -le 2000
+
 cb_test_summary

@@ -18,7 +18,7 @@ assert_eq "$(printf '%s' "$lines" | sum_kb)" "3584" "sum"
 
 out="$(printf '%s' "$lines" | render_candidates "Test" 2)"
 assert_contains "$out" "Project A" "shows biggest"
-assert_contains "$out" "weitere" "summarizes the rest"
+assert_contains "$out" "more" "summarizes the rest"
 
 # Regression: render_candidates must return 0 even with NO remainder (single
 # candidate, top_n high enough that nothing is summarized). The trailing
@@ -32,7 +32,7 @@ color_lines=$'2048\t/a\tProject A\tauto\n1024\t/b\tProject B\tguarded\n512\t/c\t
 color_out_raw="$(printf '%s' "$color_lines" | render_candidates "ColorTest" 2)"
 color_out="$(printf '%s' "$color_out_raw" | sed 's/\x1b\[[0-9;]*m//g')"
 assert_contains "$color_out" "Project A" "color-stripped output has label A"
-assert_contains "$color_out" "weitere"   "color-stripped output has weitere summary"
+assert_contains "$color_out" "more"   "color-stripped output has more summary"
 
 # NO_COLOR suppresses ANSI escapes entirely.
 _render_no_color() {

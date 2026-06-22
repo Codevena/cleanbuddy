@@ -52,7 +52,7 @@ assert_fail developer_project_inactive "$BASE_DIR/freshgit" 30 # no commits + fr
 
 scan="$(developer_scan)"
 assert_contains "$scan" "$BASE_DIR/active/.next" ".next listed"
-assert_contains "$scan" "(aktiv)" "active node_modules tagged"
+assert_contains "$scan" "(active)" "active node_modules tagged"
 # inactive node_modules carries the auto flag; active one is manual:
 assert_contains "$(printf '%s\n' "$scan" | grep "$BASE_DIR/old/node_modules")" "auto" "inactive nm is auto"
 
@@ -76,8 +76,8 @@ assert_fail grep -q "$BASE_DIR/freshgit/node_modules" <<< "$scan_auto" # fresh-i
 assert_fail grep -q "$BASE_DIR/touched/node_modules" <<< "$scan_auto"   # uncommitted-work project (old commit + fresh file) skipped in auto mode
 assert_contains "$scan_auto" "$BASE_DIR/old/node_modules" "inactive nm still listed in auto mode"
 assert_contains "$scan_auto" "$BASE_DIR/active/.next" ".next still listed in auto mode"
-# full mode (no arg) still emits the active nm as manual (aktiv):
-assert_contains "$active_nm_line" "(aktiv)" "full mode emits active nm with (aktiv) tag"
+# full mode (no arg) still emits the active nm as manual (active):
+assert_contains "$active_nm_line" "(active)" "full mode emits active nm with (active) tag"
 
 # clean only the .next, verify it's gone and node_modules survives
 developer_clean "$BASE_DIR/active/.next" >/dev/null

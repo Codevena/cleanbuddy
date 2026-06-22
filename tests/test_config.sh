@@ -25,7 +25,7 @@ assert_eq "$THRESHOLD_GB" "10" "override threshold"
 cb_history_append "auto" 1000 2000 3000
 assert_contains "$(cb_history_last)" "auto" "history records mode"
 assert_contains "$(cb_history_last)" "1000" "history records freed kb"
-assert_contains "$(cb_history_last_human)" "frei gemacht" "relative history form"
+assert_contains "$(cb_history_last_human)" "freed" "relative history form"
 
 # cb_save_config + cb_load_config round-trip
 THRESHOLD_GB=42

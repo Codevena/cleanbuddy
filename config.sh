@@ -31,9 +31,9 @@ cb_load_config() {
     # inject code that runs as us.
     local perm; perm="$(stat -f '%Lp' "$CB_CONFIG_FILE" 2>/dev/null || echo 600)"
     if [[ ! -O "$CB_CONFIG_FILE" ]]; then
-      echo "cleanbuddy: $CB_CONFIG_FILE gehört nicht dir — wird ignoriert." >&2
+      echo "cleanbuddy: $CB_CONFIG_FILE is not owned by you — ignored." >&2
     elif [[ "${perm: -1}" =~ [2367] || "${perm: -2:1}" =~ [2367] ]]; then
-      echo "cleanbuddy: $CB_CONFIG_FILE ist group/world-writable — wird ignoriert (chmod 600)." >&2
+      echo "cleanbuddy: $CB_CONFIG_FILE is group/world-writable — ignored (chmod 600)." >&2
     else
       # shellcheck disable=SC1090
       source "$CB_CONFIG_FILE"
@@ -79,7 +79,7 @@ cb_history_append() { # mode freed_kb before_kb after_kb
 
 cb_history_last() { [[ -f "$CB_HISTORY_FILE" ]] && tail -n 1 "$CB_HISTORY_FILE" || true; }
 
-# Relative form for the menu, e.g. "vor 3 Tagen, 9.1G frei gemacht".
+# Relative form for the menu, e.g. "3 days ago, freed 9.1G".
 # (format_kb comes from measure.sh, sourced before config.sh in the entrypoints.)
 cb_history_last_human() {
   local line ts freed when now days
@@ -89,5 +89,5 @@ cb_history_last_human() {
   now="$(date +%s)"
   if [[ "$when" -eq 0 ]]; then printf '%s' "$ts"; return 0; fi
   days=$(( (now - when) / 86400 ))
-  printf 'vor %d Tagen, %s frei gemacht' "$days" "$(format_kb "$freed")"
+  printf '%d days ago, freed %s' "$days" "$(format_kb "$freed")"
 }

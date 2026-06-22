@@ -31,7 +31,7 @@ assert_success test "$manual_pos" -lt "$auto_pos"
 # Empty-history message is preserved.
 EMPTY_XDG="$(mktempdir)"; mkdir -p "$EMPTY_XDG/cleanbuddy"
 empty_out="$(XDG_CONFIG_HOME="$EMPTY_XDG" /opt/homebrew/bin/bash "$ROOT/cleanbuddy.sh" --_history 2>/dev/null)"
-assert_contains "$empty_out" "Noch kein Verlauf" "empty history message preserved"
+assert_contains "$empty_out" "No history yet" "empty history message preserved"
 
 rm -rf "$HIST_XDG" "$EMPTY_XDG"
 cb_test_summary

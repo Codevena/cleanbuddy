@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cleaner: regenerable system caches. SOURCE this file.
 # shellcheck disable=SC2034  # public-API globals consumed by the main harness
-CACHES_TITLE="System-Caches (playwright, trivy, Xcode DerivedData)"
+CACHES_TITLE="System caches (playwright, trivy, Xcode DerivedData)"
 CACHES_AUTO="yes"
 
 caches_paths() {

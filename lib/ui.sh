@@ -26,17 +26,23 @@ ui_gauge() { # pct width -> bar string (colored, or plain when NO_COLOR)
 }
 
 ui_header() { # free_gb threshold_gb
-  local free="$1" thr="$2" color=46 text pct gauge
+  local free="$1" thr="$2" color=46
   [[ "$free" -lt "$thr" ]] && color=196
-  text="🧹 Cleanbuddy   —   Frei: ${free} GB / Schwelle: ${thr} GB"
-  pct="$(disk_used_pct /)"
+  local total pct gauge
+  total="$(disk_total_gb "${BASE_DIR:-$HOME}")"
+  pct="$(disk_used_pct "${BASE_DIR:-$HOME}")"
   gauge="$(NO_COLOR="${NO_COLOR:-}" ui_gauge "$pct" 20)"
-  local gauge_line="${pct}% belegt  ${gauge}"
+  local info1="Disk: ${free} GB free of ${total} GB   (${pct}% used)"
+  local info2="Auto-clean triggers below ${thr} GB free"
+  local gauge_line="${pct}% used  ${gauge}"
   if ui_have_gum; then
-    gum style --border rounded --padding "0 2" --foreground "$color" "$text"
+    gum style --border rounded --padding "0 2" --foreground "$color" "🧹 Cleanbuddy"
+    printf '  %s\n' "$info1"
+    printf '  %s\n' "$info2"
     printf '  %s\n' "$gauge_line"
   else
-    printf '== %s ==\n' "$text"
+    printf '== 🧹 Cleanbuddy — %s ==\n' "$info1"
+    printf '  %s\n' "$info2"
     printf '  %s\n' "$gauge_line"
   fi
 }
@@ -67,7 +73,7 @@ ui_spin() { # title cmd...  — run cmd with a gum spinner (stdout passes throug
 }
 
 ui_summary() { # freed_human before_human after_human
-  local msg="✅ $1 frei gemacht     $2 → $3 frei"
+  local msg="✅ Freed $1     $2 → $3 free"
   if ui_have_gum; then
     gum style --border rounded --padding "0 2" --foreground 46 "$msg"
   else

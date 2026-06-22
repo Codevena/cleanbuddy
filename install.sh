@@ -50,7 +50,7 @@ cb_install() {
   # shellcheck source=config.sh
   source "$ROOT/config.sh"; cb_load_config
   local bash_bin
-  bash_bin="$(_resolve_bash)" || { echo "Kein bash >= 4 gefunden — bitte 'brew install bash'." >&2; exit 1; }
+  bash_bin="$(_resolve_bash)" || { echo "No bash >= 4 found — please run 'brew install bash'." >&2; exit 1; }
   mkdir -p "$BIN_DIR" "$(dirname "$PLIST")"
   chmod +x "$ROOT/cleanbuddy.sh" "$ROOT/cleanbuddy-watch.sh"
   ln -sf "$ROOT/cleanbuddy.sh" "$BIN_DIR/cleanbuddy"
@@ -59,14 +59,14 @@ cb_install() {
   chmod 644 "$PLIST"
   launchctl unload -w "$PLIST" 2>/dev/null || true
   launchctl load -w "$PLIST"
-  echo "Installiert. Wächter läuft täglich um ${WATCH_HOUR}:00 Uhr (Interpreter: $bash_bin)."
-  case ":$PATH:" in *":$BIN_DIR:"*) : ;; *) echo "Hinweis: $BIN_DIR ist nicht im PATH — füge es in ~/.zshrc hinzu." ;; esac
+  echo "Installed. Watcher runs daily at ${WATCH_HOUR}:00 (interpreter: $bash_bin)."
+  case ":$PATH:" in *":$BIN_DIR:"*) : ;; *) echo "Note: $BIN_DIR is not on PATH — add it to ~/.zshrc." ;; esac
 }
 
 cb_uninstall() {
   launchctl unload -w "$PLIST" 2>/dev/null || true
   rm -f "$PLIST" "$BIN_DIR/cleanbuddy" "$BIN_DIR/cleanbuddy-watch"
-  echo "Deinstalliert (Config/History bleiben erhalten)."
+  echo "Uninstalled (config/history kept)."
 }
 
 case "${1:-}" in
@@ -76,7 +76,7 @@ case "${1:-}" in
     source "$ROOT/config.sh"; cb_load_config
     # Mirror cb_install: resolve a real bash >= 4 and error out — NEVER fall
     # back to /bin/bash (3.2), which would yield an invalid interpreter plist.
-    bash_bin="$(_resolve_bash)" || { echo "Kein bash >= 4 gefunden — bitte 'brew install bash'." >&2; exit 1; }
+    bash_bin="$(_resolve_bash)" || { echo "No bash >= 4 found — please run 'brew install bash'." >&2; exit 1; }
     cb_render_plist "$LABEL" "$bash_bin" "$ROOT/cleanbuddy-watch.sh" "$WATCH_HOUR"
     ;;
   --uninstall) cb_uninstall ;;

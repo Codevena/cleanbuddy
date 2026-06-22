@@ -33,14 +33,14 @@ sum_kb() { # stdin: candidate lines -> total KB
 render_candidates() { # title [top_n]   (stdin: candidate lines)
   local title="$1" top_n="${2:-15}"
   local sorted; sorted="$(sort -t$'\t' -k1,1 -rn)"
-  [[ -n "$sorted" ]] || { printf '%s — nichts gefunden\n' "$title"; return 0; }
+  [[ -n "$sorted" ]] || { printf '%s — nothing found\n' "$title"; return 0; }
   local total max
   total="$(printf '%s\n' "$sorted" | sum_kb)"
   max="$(printf '%s\n' "$sorted" | head -1 | cut -f1)"
-  printf '%s — %s gesamt\n' "$title" "$(format_kb "$total")"
+  printf '%s — %s total\n' "$title" "$(format_kb "$total")"
   # Legend line
   if [[ -z "${NO_COLOR:-}" ]]; then
-    printf '  %b●%b sicher  %b●%b manuell  %b●%b Docker\n' \
+    printf '  %b●%b safe  %b●%b protected  %b●%b Docker\n' \
       "$_GREEN" "$_RESET" "$_YELLOW" "$_RESET" "$_RED" "$_RESET"
   fi
   local shown=0 rest_kb=0 rest_n=0 kb _path label flags
@@ -56,6 +56,6 @@ render_candidates() { # title [top_n]   (stdin: candidate lines)
     fi
   done <<< "$sorted"
   if [[ "$rest_n" -gt 0 ]]; then
-    printf '  ... und %d weitere (%s)\n' "$rest_n" "$(format_kb "$rest_kb")"
+    printf '  ... and %d more (%s)\n' "$rest_n" "$(format_kb "$rest_kb")"
   fi
 }

@@ -13,8 +13,13 @@ out="$(CB_NOTIFY_DRYRUN=1 ui_notify "Cleanbuddy" "9 GB frei")"
 assert_contains "$out" "display notification" "notify builds osascript"
 assert_contains "$out" "9 GB frei" "notify carries message"
 summary_out="$(ui_summary "512M" "10G" "11G")"
-assert_contains "$summary_out" "frei gemacht" "ui_summary contains frei gemacht"
+assert_contains "$summary_out" "Freed" "ui_summary contains Freed"
 assert_contains "$summary_out" "512M" "ui_summary contains freed amount"
+
+# ui_header must contain "free of" and "% used" with new layout
+header_out2="$(ui_header 13 25)"
+assert_contains "$header_out2" "free of" "header shows free of NNN GB"
+assert_contains "$header_out2" "% used" "header shows % used"
 
 # ui_header also shows disk usage gauge line (contains %)
 header_out="$(ui_header 13 25)"

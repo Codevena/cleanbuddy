@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-(( ${BASH_VERSINFO[0]:-0} >= 4 )) || { echo "Cleanbuddy braucht bash >= 4 (brew install bash)"; exit 1; }
+(( ${BASH_VERSINFO[0]:-0} >= 4 )) || { echo "Cleanbuddy needs bash >= 4 (brew install bash)"; exit 1; }
 # Resolve symlinks so the installed ~/.local/bin/cleanbuddy symlink still locates lib/.
 _SRC="${BASH_SOURCE[0]}"
 while [[ -L "$_SRC" ]]; do

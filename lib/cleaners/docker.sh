@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cleaner: Docker prune (manual + guarded only). SOURCE this file.
 export LC_NUMERIC=C   # docker_clean uses bc on decimal sizes (e.g. 1.5GB)
-DOCKER_TITLE="Docker (system prune, ohne Volumes)"
+DOCKER_TITLE="Docker (system prune, no volumes)"
 export DOCKER_AUTO="no"
 
 run_with_timeout() { # secs cmd...   (no gtimeout on this machine)

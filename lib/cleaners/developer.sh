@@ -54,7 +54,7 @@ developer_scan() { # optional $1 = "auto" -> skip work on active node_modules
       proj="$(_dev_project_of "$d")"
       if [[ "$proj" == "$BASE_DIR" ]]; then
         kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
-        printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (verwaist)" "auto"
+        printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (orphan)" "auto"
       elif developer_project_inactive "$proj" "$INACTIVE_DAYS"; then
         kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
         printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/}" "auto"
@@ -70,11 +70,11 @@ developer_scan() { # optional $1 = "auto" -> skip work on active node_modules
       if [[ "$proj" == "$BASE_DIR" ]]; then
         # orphan node_modules directly under BASE_DIR — no project; never run the
         # (expensive, whole-tree) activity check on BASE_DIR. Safe to drop.
-        printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (verwaist)" "auto"
+        printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (orphan)" "auto"
       elif developer_project_inactive "$proj" "$INACTIVE_DAYS"; then
         printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/}" "auto"
       else
-        printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (aktiv)" "manual"
+        printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (active)" "manual"
       fi
     done < <(find "$BASE_DIR" -name .git -prune -o -type d -name node_modules -prune -print0 2>/dev/null \
       | parallel_du_kb)
