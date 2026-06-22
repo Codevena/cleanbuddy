@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Test stub for docker. Behaviour controlled by DOCKER_STUB_MODE.
+case "$DOCKER_STUB_MODE:$*" in
+  down:*) exit 1 ;;
+  *":info") echo "Server: ok" ;;
+  *"system df --format json")
+    echo '{"Type":"Images","Reclaimable":"1.5GB (50%)"}' ;;
+  *"system df"*) echo "Images 1 0 1.5GB 1.5GB (100%)" ;;
+  *"system prune"*)
+    for a in "$@"; do [[ "$a" == "--volumes" ]] && { echo "stub: volumes must never be passed" >&2; exit 99; }; done
+    echo "Total reclaimed space: 1.5GB" ;;
+  *) echo "stub: unknown $*" >&2; exit 1 ;;
+esac
