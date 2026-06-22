@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # Config + history state. SOURCE this file, then call cb_load_config.
-# shellcheck disable=SC2034  # globals are the public API; used by callers, not this file.
 
 cb_load_config() {
-  THRESHOLD_GB=25
-  INACTIVE_DAYS=30
-  BASE_DIR="$HOME/Developer"
-  WATCH_HOUR=13
-  ENABLE_DEVELOPER=true
-  ENABLE_PNPM=true
-  ENABLE_CACHES=true
-  ENABLE_DOCKER=true
+  # These eight are public-API globals consumed by the sourced cleaner modules,
+  # not by this file — so SC2034 ("appears unused") is a false positive here.
+  # The disable is scoped to exactly this assignment block via a single grouping
+  # so it cannot leak to the history helpers below (whose locals stay protected).
+  # shellcheck disable=SC2034
+  {
+    THRESHOLD_GB=25
+    INACTIVE_DAYS=30
+    BASE_DIR="$HOME/Developer"
+    WATCH_HOUR=13
+    ENABLE_DEVELOPER=true
+    ENABLE_PNPM=true
+    ENABLE_CACHES=true
+    ENABLE_DOCKER=true
+  }
 
   CB_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cleanbuddy"
   CB_CONFIG_FILE="$CB_CONFIG_DIR/config"
   CB_HISTORY_FILE="$CB_CONFIG_DIR/history.log"
+  # shellcheck disable=SC2034  # public-API global consumed by safety.sh / sourced cleaners
   CB_LOCK_FILE="$CB_CONFIG_DIR/.lock"
   mkdir -p "$CB_CONFIG_DIR"
 
@@ -40,6 +47,7 @@ cb_load_config() {
   # Deletion is only ever allowed strictly UNDER these roots (never a root itself).
   # Xcode root is the PARENT of DerivedData so that DerivedData — a deletion
   # target — is a child and therefore deletable.
+  # shellcheck disable=SC2034  # public-API global consumed by safety.sh / sourced cleaners
   CB_ALLOWED_ROOTS=(
     "$BASE_DIR"
     "$HOME/Library/Caches"
