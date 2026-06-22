@@ -16,4 +16,9 @@ assert_contains "$plist" "/opt/homebrew/bin/bash" "uses homebrew bash interprete
 assert_fail grep -q "<string>/bin/bash</string>" <<< "$plist"   # never the 3.2 system bash
 assert_contains "$plist" "EnvironmentVariables" "sets PATH for launchd"
 assert_contains "$plist" "/opt/homebrew/bin:" "PATH includes Homebrew (finds docker/pnpm/jq)"
+
+# Sourcing install.sh --source-only must NOT enable errexit in the test shell
+# (the top-level `set -euo pipefail` is gated to direct execution only).
+case "$-" in *e*) errexit=on ;; *) errexit=off ;; esac
+assert_eq "off" "$errexit" "sourcing does not leak errexit (-e) into test shell"
 cb_test_summary

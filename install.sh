@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# Only enforce errexit when run directly, not when a test sources this file
+# (the test harness deliberately runs with `set -uo pipefail`, no -e).
+if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]]; then set -euo pipefail; fi
 # Resolve symlinks so the installed ~/.local/bin/cleanbuddy symlink still locates lib/.
-_SRC="${BASH_SOURCE[0]}"
+_SRC="${BASH_SOURCE[0]:-$0}"
 while [[ -L "$_SRC" ]]; do
   _D="$(cd -P "$(dirname "$_SRC")" && pwd)"; _SRC="$(readlink "$_SRC")"
   [[ "$_SRC" != /* ]] && _SRC="$_D/$_SRC"
@@ -44,10 +46,11 @@ XML
 }
 
 cb_install() {
+  set -euo pipefail   # explicit so direct invocation is safe regardless of how it was reached
   # shellcheck source=config.sh
   source "$ROOT/config.sh"; cb_load_config
   local bash_bin
-  bash_bin="$(_resolve_bash)" || { echo "Kein bash >= 4 gefunden — bitte 'brew install bash'."; exit 1; }
+  bash_bin="$(_resolve_bash)" || { echo "Kein bash >= 4 gefunden — bitte 'brew install bash'." >&2; exit 1; }
   mkdir -p "$BIN_DIR" "$(dirname "$PLIST")"
   chmod +x "$ROOT/cleanbuddy.sh" "$ROOT/cleanbuddy-watch.sh"
   ln -sf "$ROOT/cleanbuddy.sh" "$BIN_DIR/cleanbuddy"
@@ -71,7 +74,10 @@ case "${1:-}" in
   --print-plist)
     # shellcheck source=config.sh
     source "$ROOT/config.sh"; cb_load_config
-    cb_render_plist "$LABEL" "$(_resolve_bash || command -v bash)" "$ROOT/cleanbuddy-watch.sh" "$WATCH_HOUR"
+    # Mirror cb_install: resolve a real bash >= 4 and error out — NEVER fall
+    # back to /bin/bash (3.2), which would yield an invalid interpreter plist.
+    bash_bin="$(_resolve_bash)" || { echo "Kein bash >= 4 gefunden — bitte 'brew install bash'." >&2; exit 1; }
+    cb_render_plist "$LABEL" "$bash_bin" "$ROOT/cleanbuddy-watch.sh" "$WATCH_HOUR"
     ;;
   --uninstall) cb_uninstall ;;
   "") cb_install ;;
