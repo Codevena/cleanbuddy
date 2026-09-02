@@ -12,6 +12,8 @@ cb_load_config() {
     INACTIVE_DAYS=30
     BASE_DIR="$HOME/Developer"
     WATCH_HOUR=13
+    WATCH_INTERVAL=""   # Sekunden; gesetzt (>0) ersetzt den Kalender-Zeitplan durch StartInterval
+    WATCH_WRAPPER=""    # optionales Präfix für ProgramArguments, z. B. "/Users/x/.local/bin/hb mac-cleanbuddy-watch --"
     ENABLE_DEVELOPER=true
     ENABLE_PNPM=true
     ENABLE_CACHES=true
@@ -65,6 +67,8 @@ THRESHOLD_GB="${THRESHOLD_GB}"
 INACTIVE_DAYS="${INACTIVE_DAYS}"
 BASE_DIR="${BASE_DIR}"
 WATCH_HOUR="${WATCH_HOUR}"
+WATCH_INTERVAL="${WATCH_INTERVAL:-}"
+WATCH_WRAPPER="${WATCH_WRAPPER:-}"
 ENABLE_DEVELOPER="${ENABLE_DEVELOPER}"
 ENABLE_PNPM="${ENABLE_PNPM}"
 ENABLE_CACHES="${ENABLE_CACHES}"

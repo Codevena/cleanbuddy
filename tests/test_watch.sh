@@ -36,5 +36,27 @@ free_space_gb() { echo 99; }
 free_space_kb() { echo 9999; }
 cb_watch_run
 assert_contains "$(cb_history_last)" "skip" "watch logs skip when above threshold"
+# Cooldown: letzter auto-Lauf vor 1 h mit freed=0 → skip, cb_run_auto wird NICHT gerufen
+free_space_gb() { echo 10; }
+free_space_kb() { echo 1000; }
+cb_run_auto()   { echo "CB_RUN_AUTO_CALLED" >&2; echo 0; }
+printf '%s\tauto\t0\t1000\t1000\n' "$(date -v-1H '+%Y-%m-%dT%H:%M:%S')" >> "$CB_HISTORY_FILE"
+err="$(cb_watch_run 2>&1 >/dev/null)"
+assert_fail grep -q CB_RUN_AUTO_CALLED <<< "$err"
+assert_contains "$(cb_history_last)" "skip" "cooldown logs skip when last auto freed nothing"
+# letzter auto-Lauf vor 1 h mit freed=500 → läuft wieder (schnelles Volllaufen)
+printf '%s\tauto\t500\t1000\t1000\n' "$(date -v-1H '+%Y-%m-%dT%H:%M:%S')" >> "$CB_HISTORY_FILE"
+cb_run_auto()   { echo "CB_RUN_AUTO_CALLED" >&2; echo 500; }
+err="$(cb_watch_run 2>&1 >/dev/null)"
+assert_success grep -q CB_RUN_AUTO_CALLED <<< "$err"
+# letzter auto-Lauf vor 30 h mit freed=0 → Cooldown abgelaufen, läuft
+printf '%s\tauto\t0\t1000\t1000\n' "$(date -v-30H '+%Y-%m-%dT%H:%M:%S')" >> "$CB_HISTORY_FILE"
+err="$(cb_watch_run 2>&1 >/dev/null)"
+assert_success grep -q CB_RUN_AUTO_CALLED <<< "$err"
+# freed=0 → keine Benachrichtigung
+cb_run_auto()   { echo 0; }
+rm -f "$CB_HISTORY_FILE"
+out="$(cb_watch_run)"
+assert_fail grep -q "display notification" <<< "$out"
 rm -rf "$XDG_CONFIG_HOME"
 cb_test_summary
