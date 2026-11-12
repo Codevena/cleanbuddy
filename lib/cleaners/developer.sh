@@ -34,14 +34,54 @@ _dev_project_of() { # path(.next or node_modules) -> nearest project dir under B
   dirname "$1"
 }
 
+# A .next younger than this is treated as being written right now (build or `next dev`).
+DEV_NEXT_RECENT_MINUTES=60
+# Command lines of processes that build or serve from a .next directory. `bin/next`
+# without a leading "/" also matches npm's `node_modules/.bin/next` (plain `next` = dev).
+DEV_NEXT_PROCESS_PATTERN='next-server|next-build|next (build|dev|start)|bin/next( |$)'
+
+# Prints the working directory (physical path) of every running next process.
+# Always returns 0: pgrep exits 1 when nothing matches and lsof exits 1 for a PID
+# that vanished meanwhile; either would abort a `set -e` caller. Each lsof call is
+# guarded on its own so one vanished PID does not drop the PIDs after it. Only
+# PIDs are requested (never command lines: they can carry secrets) and stderr is
+# silenced so a missing pgrep/lsof does not fill the watcher's error log.
+_dev_running_next_dirs() {
+  local pids pid
+  pids="$(pgrep -f "$DEV_NEXT_PROCESS_PATTERN" 2>/dev/null || true)"
+  for pid in $pids; do
+    lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' || true
+  done
+  return 0
+}
+
+# 0 = the .next must not be deleted: something inside it changed recently, or a
+# running next process has its working directory in the project (or below it).
+# lsof reports physical paths while find yields logical ones (/private/var vs
+# /var), so the project dir is resolved with pwd -P before comparing.
+developer_next_in_use() { # next-dir running-cwds(newline-separated) -> 0 if in use
+  local dir="$1" running_cwds="$2" proj cwd
+  [[ -n "$(find "$dir" -mmin -"$DEV_NEXT_RECENT_MINUTES" -print -quit 2>/dev/null)" ]] && return 0
+  proj="$(cd "$(dirname "$dir")" 2>/dev/null && pwd -P)" || return 1
+  while IFS= read -r cwd; do
+    [[ -n "$cwd" ]] || continue
+    # the "/" keeps a process in "<proj>2" from protecting "<proj>"
+    [[ "$cwd" == "$proj" || "$cwd" == "$proj"/* ]] && return 0
+  done <<< "$running_cwds"
+  return 1
+}
+
 developer_scan() { # optional $1 = "auto" -> skip work on active node_modules
-  local mode="${1:-}" proj kb d
-  # .next is always safe (pure build cache) — no activity check needed
+  local mode="${1:-}" proj kb d running_cwds
+  running_cwds="$(_dev_running_next_dirs)"
+  # .next is a pure build cache, but deleting one that is being written or served
+  # breaks the build/server — skip those (see developer_next_in_use).
   # .next dirs (skip those nested in node_modules). Parallelized du via parallel_du_kb.
   # skip any path with a literal newline or TAB (cannot fit the TAB-line format).
   while IFS=$'\t' read -r kb d; do
     [[ "$d" == *$'\n'* || "$d" == *$'\t'* ]] && continue
     [[ "$kb" -gt 0 ]] || continue
+    developer_next_in_use "$d" "$running_cwds" && continue
     printf '%s\t%s\t%s\t%s\n' "$kb" "$d" ".next — ${d#"$BASE_DIR"/}" "auto"
   done < <(find "$BASE_DIR" \( -name .git -o -name node_modules \) -prune -o -type d -name .next -print0 2>/dev/null \
     | parallel_du_kb)
@@ -88,6 +128,11 @@ developer_clean() { # path...
   local total=0 kb p
   for p in "$@"; do
     kb="$(dir_size_kb "$p")"
+    # Re-check: a build may have started since the scan (preview, confirmation,
+    # the node_modules pass). Freshly computed cwd list, right before deleting.
+    if [[ "$(basename "$p")" == .next ]] && developer_next_in_use "$p" "$(_dev_running_next_dirs)"; then
+      continue
+    fi
     if safe_rm "$p"; then total=$((total + kb)); fi
   done
   echo "$total"

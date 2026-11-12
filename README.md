@@ -61,7 +61,7 @@ Every destructive action shows a preview and asks before deleting.
 
 | Category | What | Safety |
 |---|---|---|
-| `.next` caches | Next.js build output | ✅ always safe — regenerates on next build |
+| `.next` caches | Next.js build output | ✅ safe — regenerates on next build; skipped while in use (changed within the last hour, or a running `next` process in the project) |
 | inactive `node_modules` | projects untouched > `INACTIVE_DAYS` | ✅ safe — `pnpm install` restores them |
 | pnpm store | orphaned packages | ✅ safe — `pnpm store prune` |
 | system caches | ms-playwright, trivy, Xcode DerivedData | ✅ safe — regenerate on demand |

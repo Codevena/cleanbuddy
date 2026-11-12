@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Test stub for pgrep. Only the exact form the cleaner uses is accepted:
+# `pgrep -f PATTERN` (PIDs only, never `-l`/`-fl`, which would print command lines).
+# $PGREP_STUB_PIDS = space-separated PIDs to print one per line; empty/unset
+# means "no match" (exit 1, like the real pgrep).
+if [[ "$1" != "-f" || $# -ne 2 ]]; then echo "stub: unexpected args $*" >&2; exit 2; fi
+[[ -n "${PGREP_STUB_PIDS:-}" ]] || exit 1
+for pid in $PGREP_STUB_PIDS; do echo "$pid"; done

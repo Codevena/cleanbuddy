@@ -16,6 +16,8 @@ _fill() { mkdir -p "$(dirname "$1")"; head -c "$2" /dev/zero > "$1" 2>/dev/null 
 for p in awesome-saas portfolio-site; do
   _fill "$ROOT/$p/node_modules/.pkg/lib.js" 52000000
   _fill "$ROOT/$p/.next/cache/build" 28000000
+  # Age the build cache: a .next changed within the last hour counts as in use and is skipped.
+  find "$ROOT/$p/.next" -exec touch -t 202301010000 {} +
   ( cd "$ROOT/$p" && git init -q && git config user.email d@d && git config user.name demo \
       && echo "src" > index.js && git add . && git commit -qm "work" ) 2>/dev/null
 done
@@ -24,6 +26,7 @@ done
 for p in old-prototype abandoned-game; do
   _fill "$ROOT/$p/node_modules/.pkg/lib.js" 88000000
   _fill "$ROOT/$p/.next/cache/build" 41000000
+  find "$ROOT/$p/.next" -exec touch -t 202301010000 {} +
   ( cd "$ROOT/$p" && git init -q && git config user.email d@d && git config user.name demo \
       && echo "src" > index.js && git add . \
       && GIT_AUTHOR_DATE="2023-01-01T00:00:00" GIT_COMMITTER_DATE="2023-01-01T00:00:00" git commit -qm "init" ) 2>/dev/null
