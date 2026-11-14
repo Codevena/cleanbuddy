@@ -43,14 +43,16 @@ DEV_NEXT_PROCESS_PATTERN='next-server|next-build|next (build|dev|start)|bin/next
 # Prints the working directory (physical path) of every running next process.
 # Always returns 0: pgrep exits 1 when nothing matches and lsof exits 1 for a PID
 # that vanished meanwhile; either would abort a `set -e` caller. Each lsof call is
-# guarded on its own so one vanished PID does not drop the PIDs after it. Only
-# PIDs are requested (never command lines: they can carry secrets) and stderr is
-# silenced so a missing pgrep/lsof does not fill the watcher's error log.
+# guarded on its own so one vanished PID does not drop the PIDs after it. `-b -w`
+# avoids kernel-blocking stat()/readlink() calls on every mounted filesystem (such
+# as stale SMB shares when away from the network) and suppresses the resulting
+# warnings. Only PIDs are requested (never command lines: they can carry secrets)
+# and stderr is silenced so a missing pgrep/lsof does not fill the watcher's error log.
 _dev_running_next_dirs() {
   local pids pid
   pids="$(pgrep -f "$DEV_NEXT_PROCESS_PATTERN" 2>/dev/null || true)"
   for pid in $pids; do
-    lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' || true
+    lsof -b -w -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' || true
   done
   return 0
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Test stub for lsof. Only `lsof -a -p PID -d cwd -Fn` is accepted.
+# Test stub for lsof. Only `lsof -b -w -a -p PID -d cwd -Fn` is accepted.
 # $LSOF_STUB_CWDS = newline-separated "PID PATH" lines. A PID without a line
 # is treated as vanished: no output, exit 1 (like the real lsof).
-if [[ "$*" != "-a -p "*" -d cwd -Fn" || $# -ne 6 ]]; then echo "stub: unexpected args $*" >&2; exit 2; fi
-want="$3"
+if [[ "$*" != "-b -w -a -p "*" -d cwd -Fn" || $# -ne 8 ]]; then echo "stub: unexpected args $*" >&2; exit 2; fi
+want="$5"
 while read -r pid cwd_path; do
   if [[ "$pid" == "$want" ]]; then
     printf 'p%s\nfcwd\nn%s\n' "$pid" "$cwd_path"

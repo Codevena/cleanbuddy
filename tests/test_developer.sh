@@ -179,6 +179,8 @@ out="$(real_running_dirs "111" "111 /some/proj")"; rc=$?
 assert_eq "0:/some/proj" "$rc:$out" "real: one match -> its cwd"
 out="$(real_running_dirs "111 222" "222 /live/proj")"; rc=$?
 assert_eq "0:/live/proj" "$rc:$out" "real: first PID vanished, second live -> second cwd, rc 0"
+assert_fail env LSOF_STUB_CWDS="111 /p" "$DIR/stubs/lsof" -a -p 111 -d cwd -Fn
+assert_success env LSOF_STUB_CWDS="111 /p" "$DIR/stubs/lsof" -b -w -a -p 111 -d cwd -Fn
 
 # clean only the .next, verify it's gone and node_modules survives
 developer_clean "$BASE_DIR/active/.next" >/dev/null
