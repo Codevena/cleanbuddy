@@ -42,7 +42,7 @@ disk_total_gb() { # [path] -> integer GB total of the volume (always numeric, al
 }
 
 parallel_du_kb() { # reads NUL-delimited paths on stdin -> "kb<TAB>path" lines, in parallel, numeric-guarded
-  xargs -0 -P 8 -n 1 du -sk 2>/dev/null | awk -F'\t' 'NF>=2 && $1 ~ /^[0-9]+$/ {print}'
+  python3 -I "${BASH_SOURCE[0]%/*}/measure_paths.py"
 }
 
 disk_used_pct() { # [path] -> integer 0-100 (always numeric, always exit 0)

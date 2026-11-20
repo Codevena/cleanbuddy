@@ -12,9 +12,9 @@ developer_project_inactive() { # dir days -> 0 if inactive
   now="$(date +%s)"
   cutoff=$(( now - days * 86400 ))
   commit_ct=0
-  if [[ -d "$dir/.git" ]]; then
-    commit_ct="$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)"
-    [[ "$commit_ct" =~ ^[0-9]+$ ]] || commit_ct=0
+  if [[ -e "$dir/.git" || -L "$dir/.git" ]]; then
+    commit_ct="$(git -C "$dir" log -1 --format=%ct 2>/dev/null)" || return 1
+    [[ "$commit_ct" =~ ^[0-9]+$ ]] || return 1
   fi
   # Fast path: a recent commit alone => ACTIVE; skip the expensive source-file find.
   [[ "$commit_ct" -ge "$cutoff" ]] && return 1
@@ -31,7 +31,21 @@ developer_project_inactive() { # dir days -> 0 if inactive
 
 # project root = the dir containing the .next/node_modules' parent project
 _dev_project_of() { # path(.next or node_modules) -> nearest project dir under BASE_DIR
-  dirname "$1"
+  local relative="${1#"$BASE_DIR"/}"
+  if [[ "$relative" == */* ]]; then
+    printf '%s/%s\n' "$BASE_DIR" "${relative%%/*}"
+  else
+    printf '%s\n' "$BASE_DIR"
+  fi
+}
+
+_dev_modules_inactive() { # project node_modules days
+  local project="$1" package="${2%/*}"
+  developer_project_inactive "$project" "$3" || return 1
+  if [[ "$package" != "$project" && ( -e "$package/.git" || -L "$package/.git" ) ]]; then
+    developer_project_inactive "$package" "$3" || return 1
+  fi
+  return 0
 }
 
 # A .next younger than this is treated as being written right now (build or `next dev`).
@@ -92,12 +106,12 @@ developer_scan() { # optional $1 = "auto" -> skip work on active node_modules
     # auto mode: classify FIRST, then du only auto-eligible dirs. Active node_modules
     # are `manual` (never in the auto set) so we skip them entirely — no du wasted.
     while IFS= read -r -d '' d; do
-      [[ "$d" == *$'\n'* || "$d" == *$'\t'* ]] && continue
+      [[ "$d" == *$'\n'* || "$d" == *$'\t'* || "$d" == *..* ]] && continue
       proj="$(_dev_project_of "$d")"
       if [[ "$proj" == "$BASE_DIR" ]]; then
         kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
         printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (orphan)" "auto"
-      elif developer_project_inactive "$proj" "$INACTIVE_DAYS"; then
+      elif _dev_modules_inactive "$proj" "$d" "$INACTIVE_DAYS"; then
         kb="$(dir_size_kb "$d")"; [[ "$kb" -gt 0 ]] || continue
         printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/}" "auto"
       fi
@@ -113,7 +127,7 @@ developer_scan() { # optional $1 = "auto" -> skip work on active node_modules
         # orphan node_modules directly under BASE_DIR — no project; never run the
         # (expensive, whole-tree) activity check on BASE_DIR. Safe to drop.
         printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (orphan)" "auto"
-      elif developer_project_inactive "$proj" "$INACTIVE_DAYS"; then
+      elif _dev_modules_inactive "$proj" "$d" "$INACTIVE_DAYS"; then
         printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/}" "auto"
       else
         printf '%s\t%s\t%s\t%s\n' "$kb" "$d" "node_modules — ${d#"$BASE_DIR"/} (active)" "manual"
@@ -129,6 +143,8 @@ developer_scan() { # optional $1 = "auto" -> skip work on active node_modules
 developer_clean() { # path...
   local total=0 kb p
   for p in "$@"; do
+    [[ "$p" == "$BASE_DIR"/* ]] || continue
+    case "${p##*/}" in .next|node_modules) ;; *) continue ;; esac
     kb="$(dir_size_kb "$p")"
     # Re-check: a build may have started since the scan (preview, confirmation,
     # the node_modules pass). Freshly computed cwd list, right before deleting.

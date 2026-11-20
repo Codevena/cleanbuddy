@@ -30,7 +30,7 @@ The worst thing that can ever happen: a slightly slower next build, or one
 
 - 🎛️ **Beautiful TUI** powered by [gum](https://github.com/charmbracelet/gum) — color-coded by risk, live progress, a real disk gauge.
 - 🤖 **Automatic spring clean** — a `launchd` watcher checks your free space daily and quietly clears the safe stuff when you're running low, then pings you a macOS notification.
-- 🛡️ **Safety-first by design** — active projects are detected and protected; every deletion goes through a guarded allowlist (`safe_rm`) with full symlink resolution; Docker is manual-only and **never** runs with `--volumes`.
+- 🛡️ **Directory protection** — the developer and system-cache cleaners enforce their target lists and remove directories through `safe_rm`. Docker cleanup requires manual confirmation.
 - ⚡ **Fast** — parallel scanning; sizes measured with `du` (real blocks), never `ls` (a sparse `Docker.raw` lies: 460 GB apparent, ~60 GB real).
 - 🧪 **Solid** — 130 tests via a dependency-free pure-bash harness, shellcheck-clean.
 
@@ -43,7 +43,7 @@ brew install gum bash       # gum = the TUI; bash ≥ 4 (macOS ships 3.2)
 ./install.sh                # symlinks `cleanbuddy` + installs the daily watcher
 ```
 
-Requirements: **macOS**, **bash ≥ 4** (`brew install bash`), **gum**. (`jq` is used by the optional Docker cleaner.)
+Requirements: **macOS**, **bash ≥ 4** (`brew install bash`), **gum**, and **Python 3.8+** on the watcher's PATH (used for directory measurement, locking and guarded removal). `jq` is used by the optional Docker cleaner.
 
 ## Usage
 
@@ -73,9 +73,15 @@ anything you've touched (even uncommitted) keeps its `node_modules`.
 
 ## Safety model
 
-- **Deletion only through `safe_rm`** — an allowlist of roots, full symlink
-  resolution (`pwd -P`), and hard refusals for empty paths, `..`, symlinks, and
-  the roots themselves. Nothing outside the allowlist can ever be removed.
+- **Guarded directory removal.** CleanBuddy opens the parent beneath a configured
+  root using directory descriptors. Links below that root, paths containing
+  `..`, and the roots themselves are refused. Project and cache candidates
+  containing tabs or newlines are skipped before the preview is assembled.
+  The configured roots and their ancestors must be controlled by the user or
+  the operating system. A configured root may use a macOS path alias.
+- **Exclusive cleanup.** Manual and watcher runs share a kernel lock while
+  acquiring and releasing the legacy PID lock and running the cleanup. Finish
+  any older running version before switching to this version.
 - **`du`, never `ls`** for sizing, so sparse files like `Docker.raw` report their
   real on-disk usage.
 - **The watcher only ever touches the safe categories.** Docker is never cleaned

@@ -10,8 +10,10 @@ caches_paths() {
     "$HOME/Library/Caches/ms-playwright" \
     "$HOME/Library/Caches/trivy" \
     "$HOME/Library/Developer/Xcode/DerivedData"; do
+    [[ "$p" == *$'\n'* || "$p" == *$'\t'* || "$p" == *..* ]] && continue
     [[ -d "$p" ]] && printf '%s\n' "$p"
   done
+  return 0
 }
 
 caches_scan() {
@@ -27,6 +29,10 @@ caches_scan() {
 caches_clean() { # path...
   local total=0 kb p
   for p in "$@"; do
+    case "$p" in
+      "$HOME/Library/Caches/ms-playwright"|"$HOME/Library/Caches/trivy"|"$HOME/Library/Developer/Xcode/DerivedData") ;;
+      *) continue ;;
+    esac
     kb="$(dir_size_kb "$p")"
     if safe_rm "$p"; then total=$((total + kb)); fi
   done

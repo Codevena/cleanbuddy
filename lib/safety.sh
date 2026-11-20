@@ -2,34 +2,8 @@
 # Guarded deletion + locking. SOURCE this file.
 CB_ALLOWED_ROOTS=("${CB_ALLOWED_ROOTS[@]:-}")
 
-_cb_under_root() { # path root -> 0 if path is strictly under root
-  local path="$1" root="$2"
-  [[ -n "$root" ]] || return 1
-  [[ "$path" == "$root"/* ]] || return 1
-  return 0
-}
-
-safe_rm() { # path
-  local p="$1" r root ok=1 realp realroot
-  [[ -n "$p" ]]            || { echo "safe_rm: empty path refused" >&2; return 1; }
-  [[ "$p" == /* ]]        || { echo "safe_rm: non-absolute path refused: $p" >&2; return 1; }
-  [[ "$p" != *".."* ]]    || { echo "safe_rm: path contains '..' refused: $p" >&2; return 1; }
-  # normalize: strip trailing slashes so "/root/" cannot bypass the equality check
-  while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
-  [[ ! -L "$p" ]]         || { echo "safe_rm: refusing to delete a symlink: $p" >&2; return 1; }
-  [[ -d "$p" ]]           || { echo "safe_rm: not a directory: $p" >&2; return 1; }
-  # Resolve symlinks across the WHOLE path (parents included) via `cd … && pwd -P`
-  # and re-check against the resolved roots, so a symlinked parent cannot escape
-  # the allowlist. (macOS has no reliable `realpath`; pwd -P resolves links.)
-  realp="$(cd "$p" 2>/dev/null && pwd -P)" || { echo "safe_rm: cannot resolve: $p" >&2; return 1; }
-  for r in "${CB_ALLOWED_ROOTS[@]}"; do
-    root="$r"; while [[ "$root" == */ && "$root" != "/" ]]; do root="${root%/}"; done
-    realroot="$(cd "$root" 2>/dev/null && pwd -P)" || continue
-    [[ "$realp" == "$realroot" ]] && { echo "safe_rm: refusing to delete a root: $realp" >&2; return 1; }
-    if _cb_under_root "$realp" "$realroot"; then ok=0; break; fi
-  done
-  [[ "$ok" -eq 0 ]] || { echo "safe_rm: path outside allowed roots: $p" >&2; return 1; }
-  rm -rf "$realp"
+safe_rm() {
+  python3 -I "${BASH_SOURCE[0]%/*}/remove_directory.py" "$1" "${CB_ALLOWED_ROOTS[@]}"
 }
 
 # Lock via mkdir + pidfile. Releases immediately after the command (no trap
@@ -38,7 +12,16 @@ safe_rm() { # path
 # acquirers can't both see "empty -> stale" and both proceed (TOCTOU-safe),
 # while a real crash (which leaves an empty lock) still self-heals after an hour.
 # Returns 75 when the lock cannot be acquired; otherwise the command's exit code.
-with_lock() { # lockfile cmd...
+with_lock() (
+  local lock="$1"
+  # flock belongs to the shared open-file description. Keep it in this shell
+  # across legacy recovery and cleanup, including early returns and signals.
+  exec 9>>"$lock.guard" || return 75
+  python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || return 75
+  _with_legacy_lock "$@" 9>&-
+)
+
+_with_legacy_lock() { # lockfile cmd...
   local lock="$1"; shift
   local STALE_SECS=3600
   if ! mkdir "$lock" 2>/dev/null; then
